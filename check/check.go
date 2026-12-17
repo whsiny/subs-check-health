@@ -17,6 +17,7 @@ import (
 
 	"github.com/beck-8/subs-check/check/platform"
 	"github.com/beck-8/subs-check/config"
+	"github.com/beck-8/subs-check/health"
 	proxyutils "github.com/beck-8/subs-check/proxy"
 	"github.com/juju/ratelimit"
 	"github.com/metacubex/mihomo/adapter"
@@ -192,6 +193,14 @@ func Check() ([]Result, error) {
 
 	proxies = proxyutils.DeduplicateProxies(proxies)
 	slog.Info(fmt.Sprintf("去重后节点数量: %d", len(proxies)))
+
+	// 健康度筛选入口：在节点进入正式检测流水线之前完成。该调用会登记本轮发现的
+	// 节点、合并 SQLite 节点池中的历史节点、应用3天保护期与健康度筛选规则。
+	// health 未启用时 Current() 为 nil，此处完全跳过，正式流程不变。
+	if health.Current() != nil {
+		proxies = health.FilterForFormalCheck(proxies)
+		slog.Info(fmt.Sprintf("健康度筛选后待检测节点数量: %d", len(proxies)))
+	}
 
 	checker := &ProxyChecker{
 		results: make([]Result, 0),
@@ -542,6 +551,27 @@ func (pc *ProxyChecker) checkAlive(proxy map[string]any) *aliveResult {
 	}
 
 	return &aliveResult{Proxy: proxy}
+}
+
+func init() {
+	// 健康度节点池的入池预筛复用本包的测活逻辑（CreateClient + platform.CheckAlive，
+	// 其 HTTP 客户端超时来自 config.Timeout）。
+	health.SetAliveChecker(aliveProbeForPool)
+}
+
+// aliveProbeForPool 与 checkAlive 使用同一套测活路径，但只返回布尔值，
+// 供 health 模块在新节点入池前调用。
+func aliveProbeForPool(proxy map[string]any) bool {
+	if os.Getenv("SUB_CHECK_SKIP") != "" {
+		return true
+	}
+	httpClient := CreateClient(proxy)
+	if httpClient == nil {
+		return false
+	}
+	defer httpClient.Close()
+	alive, err := platform.CheckAlive(httpClient.Client)
+	return err == nil && alive
 }
 
 // checkSpeed 对已有的 Result 执行测速。

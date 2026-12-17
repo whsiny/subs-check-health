@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/beck-8/subs-check/config"
+	"github.com/beck-8/subs-check/health"
 	"github.com/beck-8/subs-check/utils"
 	"github.com/fsnotify/fsnotify"
 	"gopkg.in/yaml.v3"
@@ -41,6 +42,10 @@ func (app *App) loadConfig() error {
 	if err := yaml.Unmarshal(yamlFile, config.GlobalConfig); err != nil {
 		return fmt.Errorf("解析配置文件失败: %w", err)
 	}
+
+	// Validate the health section here so both the initial load and every hot
+	// reload go through the same checks.
+	health.Normalize(&config.GlobalConfig.Health)
 
 	slog.Info("配置文件读取成功")
 	return nil
@@ -93,10 +98,20 @@ func (app *App) initConfigWatcher() error {
 						slog.Info("配置文件发生变化，正在重新加载")
 						oldCronExpr := config.GlobalConfig.CronExpression
 						oldInterval := app.interval
+						oldHealth := config.GlobalConfig.Health
 
 						if err := app.loadConfig(); err != nil {
 							slog.Error(fmt.Sprintf("重新加载配置文件失败: %v", err))
 							return
+						}
+
+						// 健康度模块在启动时构建，这里只能提示并重置失败样本保护窗口
+						if oldHealth != config.GlobalConfig.Health {
+							slog.Warn("健康度配置发生变化，需重启程序后生效",
+								"old", oldHealth, "new", config.GlobalConfig.Health)
+						}
+						if manager := health.Current(); manager != nil {
+							manager.MarkGrace()
 						}
 
 						// 检查cron表达式或检测间隔是否变化

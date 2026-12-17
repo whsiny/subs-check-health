@@ -13,6 +13,7 @@ import (
 	"github.com/beck-8/subs-check/assets"
 	"github.com/beck-8/subs-check/check"
 	"github.com/beck-8/subs-check/config"
+	"github.com/beck-8/subs-check/health"
 	"github.com/beck-8/subs-check/save"
 	"github.com/beck-8/subs-check/utils"
 	"github.com/fsnotify/fsnotify"
@@ -30,6 +31,10 @@ type App struct {
 	done       chan struct{} // 用于结束ticker goroutine的信号
 	cron       *cron.Cron    // crontab调度器
 	version    string
+	// health is the optional health-sampling module. It is nil when
+	// health.enabled is false, in which case the module has no background task
+	// and touches no database.
+	health *health.Manager
 }
 
 // New 创建新的应用实例
@@ -63,6 +68,15 @@ func (app *App) Initialize() error {
 	if err := initResolver(); err != nil {
 		return fmt.Errorf("初始化 DNS 失败: %w", err)
 	}
+
+	// 初始化健康度模块：enabled=false 时返回 nil，不创建数据库、不启动任何后台任务。
+	// 初始化失败时终止启动，避免"用户以为已启用保护、实际没有"的情况。
+	manager, err := health.Open(config.GlobalConfig.Health)
+	if err != nil {
+		return fmt.Errorf("初始化健康度模块失败: %w", err)
+	}
+	app.health = manager
+	health.SetCurrent(manager)
 
 	// 初始化配置文件监听
 	if err := app.initConfigWatcher(); err != nil {
@@ -112,7 +126,16 @@ func (app *App) Run() {
 		if app.cron != nil {
 			app.cron.Stop()
 		}
+		// Stops the health sampler and drains any queued samples.
+		if app.health != nil {
+			app.health.Close()
+		}
 	}()
+
+	// 健康度采样是独立后台任务，与正式检测由同一全局互斥协调
+	if app.health != nil {
+		app.health.Start()
+	}
 
 	// 设置初始定时器模式
 	app.setTimer()
@@ -204,6 +227,14 @@ func (app *App) triggerCheck() {
 		return
 	}
 	defer app.checking.Store(false)
+
+	// 正式检测与健康度采样共用同一全局互斥：整轮检测期间暂停采样，检测一开始
+	// 就取消在途采样并等待其结束，检测结束后重新开始 300 秒计时。
+	// defer 保证正常完成、出错、取消和 panic 等所有退出路径都会释放互斥状态。
+	if app.health != nil {
+		app.health.BeginFormalCheck()
+		defer app.health.EndFormalCheck()
+	}
 
 	if err := app.checkProxies(); err != nil {
 		slog.Error(fmt.Sprintf("检测代理失败: %v", err))

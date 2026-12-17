@@ -70,6 +70,7 @@ type Config struct {
 	Filter               []string  `yaml:"filter"`
 	KeepDays             int       `yaml:"keep-days"`
 	DNS                  DNSConfig `yaml:"dns"`
+	Health               Health    `yaml:"health"`
 }
 
 // DNSConfig selects the resolver used by every proxy probe.
@@ -79,6 +80,47 @@ type DNSConfig struct {
 	Nameserver            []string `yaml:"nameserver"`
 	ProxyServerNameserver []string `yaml:"proxy-server-nameserver"`
 	DefaultNameserver     []string `yaml:"default-nameserver"`
+}
+
+// Health controls the optional node-health sampling module.
+//
+// Only the sampling gate and the filtering rule are user configurable; every
+// scoring parameter is fixed in the health package on purpose, so there is no
+// way to tune the algorithm from the config file or the Web UI.
+type Health struct {
+	Enabled    bool   `yaml:"enabled"`
+	FilterMode string `yaml:"filter_mode"` // score | latency | both | cost
+	MinScore   int    `yaml:"min_score"`
+	MaxLatency int    `yaml:"max_latency"` // ms, compared against the weighted median
+	// MaxCost is the upper bound used by FilterMode=cost: a node passes when
+	// Cost < MaxCost. Zero disables the upper bound (mirrors the reference
+	// config's "0 = 不限制").
+	MaxCost int `yaml:"max_cost"`
+	// MinTests requires at least this many tests before a node may pass the
+	// filter. Nodes with fewer tests are excluded (not deleted), because there is
+	// not enough evidence yet. Zero disables the gate.
+	MinTests int `yaml:"min_tests"`
+}
+
+// Filter modes accepted by Health.FilterMode. The zero value means "unset".
+const (
+	HealthFilterScore   = "score"
+	HealthFilterLatency = "latency"
+	HealthFilterBoth    = "both"
+	HealthFilterCost    = "cost"
+)
+
+// HealthDefaults returns the values used when the config file has no health
+// section at all (or leaves individual fields empty).
+func HealthDefaults() Health {
+	return Health{
+		Enabled:    false,
+		FilterMode: HealthFilterBoth,
+		MinScore:   60,
+		MaxLatency: 300,
+		MaxCost:    400,
+		MinTests:   21,
+	}
 }
 
 var GlobalConfig = &Config{
@@ -94,6 +136,7 @@ var GlobalConfig = &Config{
 	SubUrlsGetUA:       "clash.meta (https://github.com/beck-8/subs-check)",
 	SubUrlsReTry:       3,
 	SubUrlsConcurrent:  20,
+	Health:             HealthDefaults(),
 }
 
 //go:embed config.example.yaml

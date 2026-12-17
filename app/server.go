@@ -17,6 +17,7 @@ import (
 	"github.com/beck-8/subs-check/check"
 	"github.com/beck-8/subs-check/config"
 	"github.com/beck-8/subs-check/export"
+	"github.com/beck-8/subs-check/health"
 	"github.com/beck-8/subs-check/save"
 	"github.com/beck-8/subs-check/save/method"
 	"github.com/gin-contrib/pprof"
@@ -127,6 +128,9 @@ func (app *App) newRouter() (*gin.Engine, error) {
 			api.GET("/export", app.getExportStatus)
 			api.POST("/export/:target", app.generateExport)
 			api.DELETE("/export/:target", app.disableExport)
+
+			// 健康度只读API：节点评分列表（与输出目录的 health-scores.txt 同源）
+			api.GET("/health/nodes", app.getHealthNodes)
 		}
 
 		// 配置页面
@@ -326,6 +330,9 @@ func (app *App) getStatus(c *gin.Context) {
 		"phaseResults": phaseResults,
 		"pipeline":     pipeline,
 		"hasSpeedTest": config.GlobalConfig.SpeedTestUrl != "",
+		// 健康度模块状态：只读展示，未启用时为零值，前端可据此隐藏。
+		// 算法参数不可通过本接口修改。
+		"health": app.health.Status(),
 	})
 }
 
@@ -333,6 +340,22 @@ func (app *App) getStatus(c *gin.Context) {
 func (app *App) triggerCheckHandler(c *gin.Context) {
 	app.TriggerCheck()
 	c.JSON(http.StatusOK, gin.H{"message": "已触发检测"})
+}
+
+// getHealthNodes 只读返回健康度评分列表，与输出目录的 health-scores.txt 同源。
+// 节点配置中的凭据不会出现在这里：只返回名称、协议、server、port 与评分。
+func (app *App) getHealthNodes(c *gin.Context) {
+	manager := health.Current()
+	if manager == nil {
+		c.JSON(http.StatusOK, health.NodesResponse{})
+		return
+	}
+	resp, err := manager.NodesResponse()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // forceCloseHandler 强制关闭

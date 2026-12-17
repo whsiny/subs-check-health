@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	// Embedded timezone database so TZ=Asia/Shanghai resolves in minimal images
+	// (and any other container that ships no /usr/share/zoneinfo). Platforms with
+	// a system zoneinfo still use it first; this is only the fallback.
+	_ "time/tzdata"
 
 	"github.com/beck-8/subs-check/app"
 )
