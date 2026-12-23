@@ -12,6 +12,9 @@
             <a class="topnav-link{{if eq .nav "results"}} active{{end}}" href="/admin/results"{{if eq .nav "results"}} aria-current="page"{{end}}>
                 <i class="bi bi-list-check"></i><span>检测结果</span>
             </a>
+            <a class="topnav-link{{if eq .nav "health"}} active{{end}}" href="/admin/health"{{if eq .nav "health"}} aria-current="page"{{end}}>
+                <i class="bi bi-heart-pulse"></i><span>健康度</span>
+            </a>
         </nav>
         <div class="topbar-right">
             <span class="version-badge" id="versionInfo" title="版本">—</span>

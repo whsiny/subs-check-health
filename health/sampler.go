@@ -11,10 +11,11 @@ import (
 	_ "github.com/metacubex/mihomo/config"
 )
 
-// Sampling parameters fixed by the plan. None of them are configurable.
+// Default sampling parameters. Operational values can be overridden through
+// config.Health when the manager is opened.
 const (
 	// SampleInterval is the independent sampling period.
-	SampleInterval = 300 * time.Second
+	SampleInterval = 600 * time.Second
 	// TestURL is the probe target.
 	TestURL = "http://www.google.com/blank.html"
 	// ProbeTimeout bounds a single URLTest.
@@ -27,12 +28,9 @@ const (
 	SampleConcurrency = 32
 	// RoundBudget bounds how long one sampling round may run.
 	//
-	// The plan fixes the period at 300s and the concurrency at 8; those two alone
-	// cannot cover an arbitrarily large pool inside one tick. Rather than letting a
-	// round overrun the interval (which would delay every following round), a round
-	// stops here and the pool is walked least-recently-sampled first, so coverage
-	// rotates and every node is still visited regularly. The remaining 60s of the
-	// interval is slack.
+	// The sampling period is 600s: a round stops here and the pool is walked
+	// least-recently-sampled first, so coverage rotates and every node is still
+	// visited regularly. The remaining 360s of the interval is slack.
 	RoundBudget = 240 * time.Second
 )
 

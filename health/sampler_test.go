@@ -3,9 +3,16 @@ package health
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/beck-8/subs-check/config"
 )
+
+func TestSampleIntervalIsTenMinutes(t *testing.T) {
+	if SampleInterval != 10*time.Minute {
+		t.Fatalf("SampleInterval = %v, want 10m", SampleInterval)
+	}
+}
 
 // TestCandidatesRespectNodeType covers a gap that only appears with a populated
 // pool: subscription parsing applies the node-type gate while reading a

@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Subs Check 健康度</title>
+    <link href="/static/bootstrap/bootstrap.min.css" rel="stylesheet">
+    <link href="/static/bootstrap-icons/bootstrap-icons.css" rel="stylesheet">
+    <link href="/static/css/app.css" rel="stylesheet">
+    <style>
+        .health-page {
+            max-width: 1280px;
+            margin: 0 auto;
+            padding: 20px 24px 32px;
+        }
+        .health-head {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 16px;
+            margin-bottom: 16px;
+        }
+        .health-head h1 {
+            margin: 0 0 4px;
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+        }
+        .health-subtitle { color: var(--text-2); font-size: 13px; }
+        .health-actions { display: flex; align-items: center; gap: 10px; }
+        .update-text { color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+        .health-message {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 18px 20px;
+            color: var(--text-2);
+            font-size: 13px;
+        }
+        .health-message > .bi { color: var(--text-3); font-size: 20px; }
+        .health-message-title { margin-bottom: 2px; color: var(--text); font-size: 13.5px; font-weight: 600; }
+        .metrics {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .metric {
+            padding: 14px 16px 13px;
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            background: var(--surface);
+            box-shadow: var(--shadow);
+        }
+        .metric-label {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            margin-bottom: 7px;
+            color: var(--text-2);
+            font-size: 12.5px;
+        }
+        .metric-label .bi { color: var(--text-3); font-size: 14px; }
+        .metric-value {
+            color: var(--text);
+            font-size: 28px;
+            font-weight: 700;
+            line-height: 1.1;
+            letter-spacing: -0.03em;
+            font-variant-numeric: tabular-nums;
+        }
+        .metric-value .unit {
+            margin-left: 4px;
+            color: var(--text-3);
+            font-size: 12px;
+            font-weight: 400;
+            letter-spacing: 0;
+        }
+        .metric-meta { margin-top: 5px; color: var(--text-3); font-size: 11.5px; }
+        .metric-meta.sampling-meta { color: var(--text-2); font-size: 11.5px; }
+        .metric-meta .bi { margin-right: 3px; color: var(--text-3); }
+        .health-page .panel { margin-bottom: 16px; }
+        .health-page .panel:last-child { margin-bottom: 0; }
+        .cost-grid {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 12px;
+            padding: 12px 16px 16px;
+        }
+        .cost-band {
+            padding: 12px 12px 11px;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            background: var(--surface-2);
+        }
+        .cost-band.invalid { border-style: dashed; background: var(--surface); }
+        .cost-band-label { color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .cost-band-number {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+            margin: 5px 0 8px;
+        }
+        .cost-band-number strong {
+            color: var(--text);
+            font-size: 19px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+        .cost-band-number .pct { color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+        .bar-track { height: 7px; border-radius: 999px; background: #e9ecf4; overflow: hidden; }
+        .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6c83f5, var(--primary)); }
+        .bar-fill.mid { background: linear-gradient(90deg, #9baff8, #6c83f5); }
+        .bar-fill.high { background: linear-gradient(90deg, #f3bf89, #ef9a54); }
+        .bar-fill.max { background: linear-gradient(90deg, #f3a5ad, var(--danger)); }
+        .bar-fill.invalid { background: #c9ced8; }
+        .pool-summary {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px 18px;
+            padding: 10px 16px 12px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface-2);
+            color: var(--text-2);
+            font-size: 12.5px;
+        }
+        .pool-summary-title { margin-right: 2px; color: var(--text-3); font-size: 11.5px; }
+        .pool-summary-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+        .pool-summary-item b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+        .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+        .dot.protected { background: var(--warning); }
+        .dot.cooling { background: #8993a6; }
+        .dot.pending { background: var(--danger); }
+        .dot.excluded { background: var(--text-3); }
+        .table-wrap { overflow-x: auto; }
+        .health-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12.5px;
+            font-variant-numeric: tabular-nums;
+        }
+        .health-table th,
+        .health-table td {
+            padding: 9px 10px;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+            white-space: nowrap;
+        }
+        .health-table th {
+            color: var(--text-2);
+            font-size: 11.5px;
+            font-weight: 600;
+            background: var(--surface-2);
+        }
+        .health-table th:first-child,
+        .health-table td:first-child { padding-left: 16px; }
+        .health-table th:last-child,
+        .health-table td:last-child { padding-right: 16px; }
+        .health-table tbody tr:hover { background: var(--surface-2); }
+        .health-table tbody tr:last-child td { border-bottom: 0; }
+        .health-table .name { color: var(--text); font-weight: 500; }
+        .health-table .cost { color: var(--text); font-weight: 600; }
+        .health-table .muted { color: var(--text-3); }
+        .sort-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            font-weight: inherit;
+            cursor: pointer;
+        }
+        .sort-btn:hover { color: var(--text); }
+        .sort-btn .bi { color: var(--text-3); font-size: 11px; }
+        .sort-btn.active { color: var(--primary); }
+        .sort-btn.active .bi { color: var(--primary); }
+        .status-tag {
+            display: inline-flex;
+            align-items: center;
+            height: 22px;
+            padding: 0 8px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: 500;
+            white-space: nowrap;
+        }
+        .status-tag.pass { background: var(--success-soft); color: var(--success-text); }
+        .status-tag.protected { background: var(--warning-soft); color: var(--warning-text); }
+        .status-tag.excluded { background: var(--surface-2); color: var(--text-2); }
+        .status-tag.pending { background: var(--danger-soft); color: var(--danger-text); }
+        .table-foot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 16px 12px;
+            border-top: 1px solid var(--border);
+            color: var(--text-2);
+            font-size: 12px;
+        }
+        .pager { display: flex; align-items: center; gap: 6px; }
+        .page-btn {
+            display: inline-grid;
+            place-items: center;
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border: 1px solid var(--border-strong);
+            border-radius: 7px;
+            background: var(--surface);
+            color: var(--text-2);
+            font: inherit;
+            cursor: pointer;
+        }
+        .page-btn:hover:not(:disabled) { background: var(--surface-hover); }
+        .page-btn:disabled { opacity: 0.45; cursor: default; }
+        .page-btn.current {
+            border-color: var(--primary);
+            background: var(--primary-soft);
+            color: var(--primary);
+            font-weight: 600;
+        }
+        .example-tag {
+            display: inline-flex;
+            align-items: center;
+            height: 22px;
+            padding: 0 8px;
+            border-radius: 6px;
+            background: var(--surface-2);
+            color: var(--text-3);
+            font-size: 11px;
+        }
+        .health-rows-empty {
+            padding: 24px 16px;
+            color: var(--text-3);
+            text-align: center;
+        }
+        @media (max-width: 900px) {
+            .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .cost-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 767.98px) {
+            .health-page { padding: 16px 12px 24px; }
+            .health-head { align-items: flex-start; flex-direction: column; }
+            .health-actions { flex-wrap: wrap; }
+            .table-foot { align-items: flex-start; flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    {{template "topbar" .}}
+
+    <main class="health-page">
+        <div class="health-head">
+            <div>
+                <h1>健康度</h1>
+                <div class="health-subtitle">节点池情况与 Cost 分布</div>
+            </div>
+            <div class="health-actions">
+                <span id="updatedText" class="update-text">加载中...</span>
+                <button id="refreshHealth" class="btn btn-ghost btn-sm" type="button">
+                    <i class="bi bi-arrow-repeat"></i>刷新
+                </button>
+            </div>
+        </div>
+
+        <section id="healthMessage" class="panel health-message" style="display: none;">
+            <i class="bi bi-heart-pulse"></i>
+            <div>
+                <div id="healthMessageTitle" class="health-message-title">健康度模块未启用</div>
+                <div id="healthMessageDetail">在配置文件中设置 health.enabled: true 并重启程序后生效。</div>
+            </div>
+        </section>
+
+        <div id="healthContent" style="display: none;">
+            <div class="metrics">
+                <div class="metric">
+                    <div class="metric-label"><i class="bi bi-diagram-3"></i>节点总数</div>
+                    <div class="metric-value"><span id="metricNodes">—</span><span class="unit">个</span></div>
+                    <div class="metric-meta sampling-meta">
+                        <i class="bi bi-clock"></i><span id="metricSamplingMeta">最近采样 — · 成功 0</span>
+                    </div>
+                </div>
+                <div class="metric">
+                    <div class="metric-label"><i class="bi bi-plus-circle"></i>新入池节点</div>
+                    <div class="metric-value"><span id="metricNewNodes">—</span><span class="unit">个</span></div>
+                    <div class="metric-meta">近 24 小时首次发现</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-label"><i class="bi bi-funnel"></i>本轮候选</div>
+                    <div class="metric-value"><span id="metricCandidates">—</span><span class="unit">个</span></div>
+                    <div class="metric-meta">通过健康度筛选</div>
+                </div>
+                <div class="metric">
+                    <div class="metric-label"><i class="bi bi-exclamation-triangle"></i>采样失败</div>
+                    <div class="metric-value"><span id="metricFailed">—</span><span class="unit">个</span></div>
+                    <div class="metric-meta">最近一轮采样失败</div>
+                </div>
+            </div>
+
+            <section class="panel">
+                <div class="panel-header">
+                    <h2 class="panel-title"><i class="bi bi-bar-chart"></i>健康度 Cost 分布</h2>
+                </div>
+                <div class="cost-grid">
+                    <div class="cost-band" data-band="le300">
+                        <div class="cost-band-label">≤300</div>
+                        <div class="cost-band-number"><strong>0</strong><span class="pct">0.0%</span></div>
+                        <div class="bar-track"><div class="bar-fill" style="width: 0%"></div></div>
+                    </div>
+                    <div class="cost-band" data-band="b301_500">
+                        <div class="cost-band-label">301-500</div>
+                        <div class="cost-band-number"><strong>0</strong><span class="pct">0.0%</span></div>
+                        <div class="bar-track"><div class="bar-fill mid" style="width: 0%"></div></div>
+                    </div>
+                    <div class="cost-band" data-band="b501_799">
+                        <div class="cost-band-label">501-799</div>
+                        <div class="cost-band-number"><strong>0</strong><span class="pct">0.0%</span></div>
+                        <div class="bar-track"><div class="bar-fill high" style="width: 0%"></div></div>
+                    </div>
+                    <div class="cost-band" data-band="ge800">
+                        <div class="cost-band-label">≥800</div>
+                        <div class="cost-band-number"><strong>0</strong><span class="pct">0.0%</span></div>
+                        <div class="bar-track"><div class="bar-fill max" style="width: 0%"></div></div>
+                    </div>
+                    <div class="cost-band invalid" data-band="invalid">
+                        <div class="cost-band-label"><i class="bi bi-question-circle"></i> 无效 Cost</div>
+                        <div class="cost-band-number"><strong>0</strong><span class="pct">0.0%</span></div>
+                        <div class="bar-track"><div class="bar-fill invalid" style="width: 0%"></div></div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="panel">
+                <div class="panel-header">
+                    <h2 class="panel-title"><i class="bi bi-table"></i>节点明细</h2>
+                    <span class="example-tag"><i class="bi bi-shield-lock"></i>&nbsp;Server:Port 已隐藏</span>
+                </div>
+                <div class="pool-summary">
+                    <span class="pool-summary-title">节点池情况</span>
+                    <span class="pool-summary-item"><span class="dot protected"></span>保护期 <b id="summaryProtected">—</b></span>
+                    <span class="pool-summary-item"><span class="dot cooling"></span>冷却 <b id="summaryCooling">—</b></span>
+                    <span class="pool-summary-item"><span class="dot pending"></span>待删除 <b id="summaryPending">—</b></span>
+                    <span class="pool-summary-item"><span class="dot excluded"></span>排除 <b id="summaryExcluded">—</b></span>
+                </div>
+                <div class="table-wrap">
+                    <table class="health-table">
+                        <thead>
+                            <tr>
+                                <th><button class="sort-btn" type="button" data-key="name" data-type="text">name<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn active" type="button" data-key="cost" data-type="number">Cost<i class="bi bi-arrow-up-short"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="score" data-type="number">Score<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="median" data-type="number">Median<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="tests" data-type="number">Tests<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="avail" data-type="number">Avail<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="status" data-type="number">状态<i class="bi bi-arrow-down-up"></i></button></th>
+                            </tr>
+                        </thead>
+                        <tbody id="healthRows"></tbody>
+                    </table>
+                </div>
+                <div class="table-foot">
+                    <span id="tableInfo">共 0 条 · 第 1 / 1 页 · 每页 100 条</span>
+                    <div id="pager" class="pager"></div>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        (function () {
+            const dom = {
+                updatedText: document.getElementById('updatedText'),
+                refreshHealth: document.getElementById('refreshHealth'),
+                healthMessage: document.getElementById('healthMessage'),
+                healthMessageTitle: document.getElementById('healthMessageTitle'),
+                healthMessageDetail: document.getElementById('healthMessageDetail'),
+                healthContent: document.getElementById('healthContent'),
+                metricNodes: document.getElementById('metricNodes'),
+                metricSamplingMeta: document.getElementById('metricSamplingMeta'),
+                metricNewNodes: document.getElementById('metricNewNodes'),
+                metricCandidates: document.getElementById('metricCandidates'),
+                metricFailed: document.getElementById('metricFailed'),
+                summaryProtected: document.getElementById('summaryProtected'),
+                summaryCooling: document.getElementById('summaryCooling'),
+                summaryPending: document.getElementById('summaryPending'),
+                summaryExcluded: document.getElementById('summaryExcluded'),
+                healthRows: document.getElementById('healthRows'),
+                tableInfo: document.getElementById('tableInfo'),
+                pager: document.getElementById('pager'),
+                sortButtons: Array.from(document.querySelectorAll('.sort-btn')),
+            };
+
+            const state = {
+                data: null,
+                rows: [],
+                page: 1,
+                pageSize: 100,
+                sortKey: 'cost',
+                sortDir: 1,
+                loading: false,
+            };
+
+            const STATUS_INFO = {
+                pass: { cls: 'pass', text: '通过筛选' },
+                protected: { cls: 'protected', text: '保护期内' },
+                excluded: { cls: 'excluded', text: '未通过筛选' },
+                pending_delete: { cls: 'pending', text: '待删除' },
+            };
+            const STATUS_RANK = { pass: 1, protected: 2, excluded: 3, pending_delete: 4 };
+
+            function getApiKey() {
+                return localStorage.getItem('apiKey') || '';
+            }
+
+            function escapeHtml(value) {
+                return String(value ?? '').replace(/[&<>"']/g, function (ch) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+                });
+            }
+
+            function formatClock(ts) {
+                if (!ts) return '—';
+                const d = new Date(Number(ts) * 1000);
+                const pad = n => String(n).padStart(2, '0');
+                return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+            }
+
+            function formatCost(cost) {
+                if (cost === null || cost === undefined || cost < 0 || !Number.isFinite(Number(cost))) return 'n/a';
+                const text = Number(cost).toFixed(1);
+                return text.endsWith('.0') ? text.slice(0, -2) : text;
+            }
+
+            function formatScore(score) {
+                return score === null || score === undefined || score < 0 ? 'n/a' : String(score);
+            }
+
+            function showMessage(title, detail) {
+                dom.healthContent.style.display = 'none';
+                dom.healthMessage.style.display = 'flex';
+                dom.healthMessageTitle.textContent = title;
+                dom.healthMessageDetail.textContent = detail || '';
+            }
+
+            function showContent() {
+                dom.healthMessage.style.display = 'none';
+                dom.healthContent.style.display = '';
+            }
+
+            function setCostBands(cost) {
+                const bands = [
+                    ['le300', Number(cost.le300 || 0)],
+                    ['b301_500', Number(cost.b301_500 || 0)],
+                    ['b501_799', Number(cost.b501_799 || 0)],
+                    ['ge800', Number(cost.ge800 || 0)],
+                    ['invalid', Number(cost.invalid || 0)],
+                ];
+                const total = bands.reduce((sum, item) => sum + item[1], 0);
+                bands.forEach(([key, value]) => {
+                    const card = document.querySelector('.cost-band[data-band="' + key + '"]');
+                    if (!card) return;
+                    card.querySelector('strong').textContent = value;
+                    const pct = total > 0 ? (value * 100 / total).toFixed(1) + '%' : '0.0%';
+                    card.querySelector('.pct').textContent = pct;
+                    card.querySelector('.bar-fill').style.width = pct;
+                });
+            }
+
+            function renderHeader() {
+                const data = state.data;
+                const pool = data.pool || {};
+                const sampling = data.sampling || {};
+                dom.metricNodes.textContent = pool.nodes ?? 0;
+                dom.metricSamplingMeta.textContent = '最近采样 ' + formatClock(sampling.last_round_at) + ' · 成功 ' + (sampling.ok ?? 0);
+                dom.metricNewNodes.textContent = pool.new_nodes ?? 0;
+                dom.metricCandidates.textContent = pool.candidates ?? 0;
+                dom.metricFailed.textContent = sampling.failed ?? 0;
+                dom.summaryProtected.textContent = pool.protected ?? 0;
+                dom.summaryCooling.textContent = pool.cooling ?? 0;
+                dom.summaryPending.textContent = pool.pending_delete ?? 0;
+                dom.summaryExcluded.textContent = pool.excluded ?? 0;
+                dom.updatedText.textContent = '更新于 ' + (data.updated_at_text || '');
+                setCostBands(data.cost || {});
+            }
+
+            function rowValue(row, key) {
+                switch (key) {
+                    case 'name': return row.name;
+                    case 'cost': return row.cost >= 0 && Number.isFinite(Number(row.cost)) ? Number(row.cost) : null;
+                    case 'score': return row.score >= 0 ? Number(row.score) : null;
+                    case 'median': return Number(row.median_ms || 0);
+                    case 'tests': return Number(row.tests || 0);
+                    case 'avail': return Number(row.availability || 0);
+                    case 'status': return STATUS_RANK[row.status] ?? 99;
+                    default: return '';
+                }
+            }
+
+            function compareRows(a, b) {
+                const key = state.sortKey;
+                const av = rowValue(a, key);
+                const bv = rowValue(b, key);
+                if (av === null && bv !== null) return 1;
+                if (bv === null && av !== null) return -1;
+                if (av === null && bv === null) {
+                    return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+                }
+                let cmp;
+                if (key === 'name') {
+                    cmp = String(av).localeCompare(String(bv), 'zh-Hans-CN');
+                } else {
+                    cmp = av - bv;
+                }
+                if (cmp === 0 && key === 'cost') {
+                    cmp = Number(a.median_ms || 0) - Number(b.median_ms || 0)
+                        || Number(b.score || 0) - Number(a.score || 0);
+                }
+                if (cmp === 0) {
+                    cmp = String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+                }
+                return cmp * state.sortDir;
+            }
+
+            function sortedRows() {
+                return Array.from(state.rows).sort(compareRows);
+            }
+
+            function updateSortState() {
+                dom.sortButtons.forEach(btn => {
+                    const active = btn.dataset.key === state.sortKey;
+                    btn.classList.toggle('active', active);
+                    const icon = btn.querySelector('.bi');
+                    if (!icon) return;
+                    if (!active) {
+                        icon.className = 'bi bi-arrow-down-up';
+                    } else {
+                        icon.className = state.sortDir > 0 ? 'bi bi-arrow-up-short' : 'bi bi-arrow-down-short';
+                    }
+                });
+            }
+
+            function rowHtml(row) {
+                const status = STATUS_INFO[row.status] || { cls: 'excluded', text: row.status_text || row.status || '' };
+                const cost = formatCost(row.cost);
+                const score = formatScore(row.score);
+                const availability = (Number(row.availability || 0) * 100).toFixed(1) + '%';
+                return '<tr>' +
+                    '<td class="name">' + escapeHtml(row.name) + '</td>' +
+                    '<td class="cost' + (cost === 'n/a' ? ' muted' : '') + '">' + escapeHtml(cost) + '</td>' +
+                    '<td' + (score === 'n/a' ? ' class="muted"' : '') + '>' + escapeHtml(score) + '</td>' +
+                    '<td>' + escapeHtml(row.median_ms ?? 0) + 'ms</td>' +
+                    '<td>' + escapeHtml(row.tests ?? 0) + '</td>' +
+                    '<td>' + escapeHtml(availability) + '</td>' +
+                    '<td><span class="status-tag ' + status.cls + '">' + escapeHtml(row.status_text || status.text) + '</span></td>' +
+                    '</tr>';
+            }
+
+            function totalPages() {
+                return Math.max(1, Math.ceil(state.rows.length / state.pageSize));
+            }
+
+            function renderPager() {
+                const pages = totalPages();
+                const info = '共 ' + state.rows.length + ' 条 · 第 ' + state.page + ' / ' + pages + ' 页 · 每页 ' + state.pageSize + ' 条';
+                dom.tableInfo.textContent = info;
+
+                const parts = [];
+                parts.push('<button class="page-btn" type="button" data-page="' + (state.page - 1) + '"' + (state.page <= 1 ? ' disabled' : '') + '><i class="bi bi-chevron-left"></i></button>');
+                let start = Math.max(1, state.page - 2);
+                let end = Math.min(pages, start + 4);
+                start = Math.max(1, end - 4);
+                for (let p = start; p <= end; p++) {
+                    parts.push('<button class="page-btn' + (p === state.page ? ' current' : '') + '" type="button" data-page="' + p + '">' + p + '</button>');
+                }
+                parts.push('<button class="page-btn" type="button" data-page="' + (state.page + 1) + '"' + (state.page >= pages ? ' disabled' : '') + '><i class="bi bi-chevron-right"></i></button>');
+                dom.pager.innerHTML = parts.join('');
+                dom.pager.querySelectorAll('button[data-page]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const next = Number(btn.dataset.page);
+                        if (!Number.isFinite(next) || next < 1 || next > totalPages() || next === state.page) return;
+                        state.page = next;
+                        renderTable();
+                    });
+                });
+            }
+
+            function renderTable() {
+                const rows = sortedRows();
+                const pages = totalPages();
+                if (state.page > pages) state.page = pages;
+                const start = (state.page - 1) * state.pageSize;
+                const pageRows = rows.slice(start, start + state.pageSize);
+                dom.healthRows.innerHTML = pageRows.length
+                    ? pageRows.map(rowHtml).join('')
+                    : '<tr><td colspan="7" class="health-rows-empty">暂无节点</td></tr>';
+                updateSortState();
+                renderPager();
+            }
+
+            function renderAll() {
+                renderHeader();
+                renderTable();
+            }
+
+            function loadOverview() {
+                if (state.loading) return;
+                const apiKey = getApiKey();
+                if (!apiKey) {
+                    showMessage('需要 API 密钥', '请先在控制台输入 API 密钥并保存，再刷新本页面。');
+                    return;
+                }
+                state.loading = true;
+                fetch('/api/health/overview', {
+                    headers: { 'X-API-Key': apiKey },
+                })
+                .then(response => {
+                    if (response.status === 401) {
+                        throw new Error('API 密钥无效或未提供，请先在控制台设置 API 密钥。');
+                    }
+                    if (!response.ok) {
+                        throw new Error('加载健康度数据失败');
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    state.loading = false;
+                    if (!data || !data.enabled) {
+                        dom.updatedText.textContent = '';
+                        showMessage('健康度模块未启用', '在配置文件中设置 health.enabled: true 并重启程序后生效。');
+                        return;
+                    }
+                    state.data = data;
+                    state.rows = Array.isArray(data.nodes) ? data.nodes : [];
+                    state.page = Math.min(state.page, totalPages());
+                    showContent();
+                    renderAll();
+                })
+                .catch(error => {
+                    state.loading = false;
+                    showMessage('健康度数据加载失败', error.message || '请稍后重试。');
+                });
+            }
+
+            dom.sortButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const key = btn.dataset.key;
+                    if (state.sortKey === key) {
+                        state.sortDir *= -1;
+                    } else {
+                        state.sortKey = key;
+                        state.sortDir = 1;
+                    }
+                    state.page = 1;
+                    renderTable();
+                });
+            });
+
+            dom.refreshHealth.addEventListener('click', loadOverview);
+
+            loadOverview();
+            setInterval(loadOverview, 30000);
+        })();
+    </script>
+</body>
+</html>

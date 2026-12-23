@@ -121,6 +121,12 @@ type Store struct {
 	db   *sql.DB
 	mu   sync.Mutex
 	path string
+	// Runtime policy values. Defaults mirror the original fixed constants and
+	// can be overridden by the health config after OpenStore.
+	protectionSeconds int64
+	cooldownSeconds   int64
+	historyRetention  int64
+	rawRetention      int64
 	// states caches each node's running de-duplication state so the common path
 	// needs no query. Entries are populated lazily and pruned with the pool.
 	states map[string]nodeSampleState
@@ -146,7 +152,15 @@ func OpenStore(dir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxLifetime(0)
 
-	store := &Store{db: db, path: path, states: make(map[string]nodeSampleState)}
+	store := &Store{
+		db:                db,
+		path:              path,
+		protectionSeconds: int64(ProtectionDuration.Seconds()),
+		cooldownSeconds:   BlacklistCooldown,
+		historyRetention:  retention,
+		rawRetention:      RawSampleRetention,
+		states:            make(map[string]nodeSampleState),
+	}
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("连接健康度数据库失败: %w", err)
@@ -161,6 +175,25 @@ func OpenStore(dir string) (*Store, error) {
 	}
 	store.restrictPermissions()
 	return store, nil
+}
+
+// SetPolicy overrides the runtime lifetime/retention values from config. Zero
+// or negative values keep the existing default.
+func (s *Store) SetPolicy(protection, cooldown, history, raw time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if protection > 0 {
+		s.protectionSeconds = int64(protection.Seconds())
+	}
+	if cooldown > 0 {
+		s.cooldownSeconds = int64(cooldown.Seconds())
+	}
+	if history > 0 {
+		s.historyRetention = int64(history.Seconds())
+	}
+	if raw > 0 {
+		s.rawRetention = int64(raw.Seconds())
+	}
 }
 
 // Path returns the database file path.

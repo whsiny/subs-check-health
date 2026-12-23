@@ -199,7 +199,11 @@ func Check() ([]Result, error) {
 	// health 未启用时 Current() 为 nil，此处完全跳过，正式流程不变。
 	if health.Current() != nil {
 		proxies = health.FilterForFormalCheck(proxies)
-		slog.Info(fmt.Sprintf("健康度筛选后待检测节点数量: %d", len(proxies)))
+		if len(proxies) == 0 {
+			ResetPhaseResults()
+			slog.Info("健康度筛选后无待检测节点，跳过本轮正式检测")
+			return []Result{}, nil
+		}
 	}
 
 	checker := &ProxyChecker{

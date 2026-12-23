@@ -229,7 +229,7 @@ func (app *App) triggerCheck() {
 	defer app.checking.Store(false)
 
 	// 正式检测与健康度采样共用同一全局互斥：整轮检测期间暂停采样，检测一开始
-	// 就取消在途采样并等待其结束，检测结束后重新开始 300 秒计时。
+	// 就取消在途采样并等待其结束，检测结束后重新开始 600 秒计时。
 	// defer 保证正常完成、出错、取消和 panic 等所有退出路径都会释放互斥状态。
 	if app.health != nil {
 		app.health.BeginFormalCheck()

@@ -59,6 +59,42 @@ func TestRouter_ResultsPage(t *testing.T) {
 	}
 }
 
+func TestRouter_HealthPage(t *testing.T) {
+	router := newTestRouter(t)
+	w := doRequest(router, http.MethodGet, "/admin/health", false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{"健康度", "/admin/health", "Server:Port 已隐藏", "/api/health/overview"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("health page missing %q", want)
+		}
+	}
+}
+
+func TestRouter_HealthOverviewAPI(t *testing.T) {
+	router := newTestRouter(t)
+	if w := doRequest(router, http.MethodGet, "/api/health/overview", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("without key: status = %d, want 401", w.Code)
+	}
+	w := doRequest(router, http.MethodGet, "/api/health/overview", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"enabled":false`) {
+		t.Fatalf("without manager: status = %d, body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRouter_ClearHealthHistoryRequiresModule(t *testing.T) {
+	router := newTestRouter(t)
+	if w := doRequest(router, http.MethodPost, "/api/health/clear-history", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("without key: status = %d, want 401", w.Code)
+	}
+	w := doRequest(router, http.MethodPost, "/api/health/clear-history", true)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("without manager: status = %d, want 400, body = %s", w.Code, w.Body.String())
+	}
+}
+
 func TestRouter_ResultsAPI(t *testing.T) {
 	router := newTestRouter(t)
 

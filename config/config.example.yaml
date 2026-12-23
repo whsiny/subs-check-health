@@ -283,7 +283,7 @@ sub-urls:
   - https://raw.githubusercontent.com/xiaoji235/airport-free/main/v2ray.txt
 
 # 健康度模块（默认关闭）
-# 开启后会对节点池进行独立采样（每300秒一轮，mihomo 原生 URLTest，并发32，采样开启 unified-delay），
+# 开启后会对节点池进行独立采样（mihomo 原生 URLTest，采样开启 unified-delay），
 # 按历史样本计算健康分、中位延迟与 Bettbox Cost，并在节点进入正式检测前完成筛选。
 # 新节点先经过原项目测活（CreateClient + platform.CheckAlive，timeout 取本文件 timeout）预筛，
 # 通过后才写入节点池。
@@ -303,19 +303,39 @@ health:
   # 通过筛选所需的最少测试次数（含），低于该值的节点只排除、不删除；0 = 不限制
   min_tests: 21
 
-# 健康度算法参数全部固定，不可通过配置或 Web UI 调整：
-#   历史保留7天、时间半衰期12小时、去重窗口60秒、快速去重窗口5秒、
+  # 运行参数（默认值见下方，0 或空值使用默认）
+  # 独立采样周期（分钟）
+  sample_interval_minutes: 10
+  # 单轮采样最长运行时间（秒）
+  round_budget_seconds: 240
+  # 采样并发数
+  sample_concurrency: 32
+  # 单次采样探测超时（毫秒）
+  probe_timeout_ms: 5000
+  # 采样测活地址
+  test_url: "http://www.google.com/blank.html"
+  # 新节点入池后的保护期（天）
+  protection_days: 3
+  # 节点删除后的冷却期（天）
+  cooldown_days: 7
+  # 健康度历史/评分窗口保留时间（天）
+  history_days: 7
+  # 原始样本明细保留时间（小时）
+  raw_retention_hours: 24
+
+# 健康度评分算法参数固定，不可通过配置或 Web UI 调整：
+#   时间半衰期12小时、去重窗口60秒、快速去重窗口5秒、
 #   SpikeRatio 2、SpikeMargin 100ms、SwingFloor 150ms、SpikeScale 0.2、
 #   RankOffset 100ms、PenaltyWeight 0.2、AvailabilityPower 2、
 #   异常聚集窗口10秒/最少5条样本/最少5个不同节点
 #   Cost = (Median + 100) / (Score / 100)^2（无有效评分或无成功样本时为无穷大）
 # 节点生命周期：
-#   新节点入池后有3天保护期，保护期内参与采样但不进入正式检测；
+#   新节点入池后按 protection_days 配置进入保护期，保护期内参与采样但不进入正式检测；
 #   保护期结束后，以下节点会被标记，并在正式检测结束后物理删除：
 #     - Median=0 或有效 Score=0 的节点；
 #     - 有有效评分但不满足 filter_mode/min_score/max_latency/max_cost 阈值的节点；
-#   删除后保留7天冷却记录，冷却期内不会被重新入池；
-#   Score=-1（7天内不足3次测试，无有效评分）只排除出正式检测、不删除，
+#   删除后按 cooldown_days 配置保留冷却记录，冷却期内不会被重新入池；
+#   Score=-1（history_days 内不足3次测试，无有效评分）只排除出正式检测、不删除，
 #   节点继续留在池中采样，避免采样异常时清空节点池。
 #   Tests < min_tests（证据不足）同样只排除、不删除。
 # 节点唯一标识统一为 SHA256(protocol|server|port|credential)，与健康度开关无关；

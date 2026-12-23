@@ -10,15 +10,15 @@ import (
 	proxies "github.com/beck-8/subs-check/proxy"
 )
 
-// BlacklistCooldown is how long a deleted fingerprint stays out of the pool
-// (plan §11.1: "保留7天冷却记录").
+// BlacklistCooldown is the default cooldown for a deleted fingerprint; config
+// can override it through cooldown_days.
 const BlacklistCooldown = 7 * 24 * 60 * 60
 
 // Node is one row of the node pool.
 //
-// Config holds the original node configuration exactly as it was first seen.
-// SaveConfig may rename or re-tag nodes for the final output, and that output is
-// never written back here (plan §6).
+// Config holds the node configuration from the most recent discovery. A fresh
+// configuration with the same fingerprint replaces the stored one, while the
+// identity, protection window, lifecycle state and health history stay put.
 type Node struct {
 	Fingerprint     string
 	Config          map[string]any
@@ -47,10 +47,10 @@ type PoolEntry struct {
 // Discover registers every node the current subscription returned and reports how
 // many were new.
 //
-// Existing fingerprints are only touched through last_seen_at: their stored
-// configuration, first_seen_at, protection window and health history are all left
-// alone (plan §7.3). New fingerprints are inserted with the protection window
-// starting now.
+// A fingerprint that is already in the pool is the same node: its configuration
+// is overwritten by the fresh one, while first_seen_at, the protection window,
+// pending-delete state and all health history are preserved. New fingerprints are
+// inserted with the protection window starting now.
 //
 // Fingerprints still inside their deletion cooldown are skipped entirely, so a
 // node removed as dead does not reappear on the next subscription refresh.
@@ -84,11 +84,13 @@ func (s *Store) Discover(discovered []map[string]any, at int64) (added, known, c
 	}
 	defer insertNode.Close()
 
-	touchNode, err := tx.Prepare(`UPDATE node_pool SET last_seen_at = ? WHERE fingerprint = ?`)
+	updateNode, err := tx.Prepare(`UPDATE node_pool
+		SET config_json = ?, name = ?, protocol = ?, server = ?, port = ?, last_seen_at = ?
+		WHERE fingerprint = ?`)
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("准备更新语句失败: %w", err)
+		return 0, 0, 0, fmt.Errorf("准备覆盖语句失败: %w", err)
 	}
-	defer touchNode.Close()
+	defer updateNode.Close()
 
 	for _, proxy := range discovered {
 		fingerprint, ok := proxies.Fingerprint(proxy)
@@ -105,11 +107,20 @@ func (s *Store) Discover(discovered []map[string]any, at int64) (added, known, c
 			return 0, 0, 0, fmt.Errorf("查询黑名单失败: %w", err)
 		}
 
+		encoded, err := encodeConfig(proxy)
+		if err != nil {
+			slog.Warn("序列化节点配置失败，跳过入池", "err", err)
+			continue
+		}
+		protocol, server, port, _, _ := proxies.FingerprintParts(proxy)
+
 		var present int
 		switch err := exists.QueryRow(fingerprint).Scan(&present); {
 		case err == nil:
-			if _, err := touchNode.Exec(at, fingerprint); err != nil {
-				return 0, 0, 0, fmt.Errorf("更新最后发现时间失败: %w", err)
+			if _, err := updateNode.Exec(
+				encoded, nodeName(proxy), protocol, server, port, at, fingerprint,
+			); err != nil {
+				return 0, 0, 0, fmt.Errorf("覆盖节点配置失败: %w", err)
 			}
 			known++
 			continue
@@ -117,15 +128,9 @@ func (s *Store) Discover(discovered []map[string]any, at int64) (added, known, c
 			return 0, 0, 0, fmt.Errorf("查询节点池失败: %w", err)
 		}
 
-		encoded, err := encodeConfig(proxy)
-		if err != nil {
-			slog.Warn("序列化节点配置失败，跳过入池", "err", err)
-			continue
-		}
-		protocol, server, port, _, _ := proxies.FingerprintParts(proxy)
 		if _, err := insertNode.Exec(
 			fingerprint, encoded, nodeName(proxy), protocol, server, port,
-			at, at, at+int64(ProtectionDuration.Seconds()),
+			at, at, at+s.protectionSeconds,
 		); err != nil {
 			return 0, 0, 0, fmt.Errorf("写入节点池失败: %w", err)
 		}
@@ -361,7 +366,7 @@ func (s *Store) DeletePending(at int64) (int, error) {
 	defer remove.Close()
 
 	for _, target := range targets {
-		if _, err := cooldown.Exec(target.fingerprint, at, at+BlacklistCooldown, target.reason); err != nil {
+		if _, err := cooldown.Exec(target.fingerprint, at, at+s.cooldownSeconds, target.reason); err != nil {
 			return 0, fmt.Errorf("写入冷却记录失败: %w", err)
 		}
 		if _, err := remove.Exec(target.fingerprint); err != nil {
@@ -415,4 +420,56 @@ func (s *Store) Counts(at int64) (PoolCounts, error) {
 		return counts, fmt.Errorf("统计冷却记录失败: %w", err)
 	}
 	return counts, nil
+}
+
+// CountNewNodes counts active nodes first seen within the last 24 hours.
+func (s *Store) CountNewNodes(at int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(*) FROM node_pool
+		WHERE pending_delete = 0 AND first_seen_at >= ? AND first_seen_at <= ?`,
+		at-int64(24*60*60), at).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("统计新入池节点失败: %w", err)
+	}
+	return count, nil
+}
+
+// ClearHistory removes all accumulated samples, hourly aggregates and latest
+// scores, then restarts every pooled node's protection window. Pending-delete
+// flags are cleared as well so those nodes are not removed immediately after
+// the reset.
+func (s *Store) ClearHistory(at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始清空历史事务失败: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, statement := range []string{
+		`DELETE FROM health_samples`,
+		`DELETE FROM health_hours`,
+		`DELETE FROM health_stats`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("清空健康度历史失败: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`
+		UPDATE node_pool
+		SET protection_until = ?, pending_delete = 0, pending_reason = '', pending_since = 0`,
+		at+s.protectionSeconds); err != nil {
+		return fmt.Errorf("重置节点保护期失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交清空历史事务失败: %w", err)
+	}
+	s.states = make(map[string]nodeSampleState)
+	return nil
 }

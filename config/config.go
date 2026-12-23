@@ -100,6 +100,18 @@ type Health struct {
 	// filter. Nodes with fewer tests are excluded (not deleted), because there is
 	// not enough evidence yet. Zero disables the gate.
 	MinTests int `yaml:"min_tests"`
+
+	// Operational settings. Zero values are filled with the defaults by
+	// health.Normalize so existing config files keep working unchanged.
+	SampleIntervalMinutes int    `yaml:"sample_interval_minutes"`
+	RoundBudgetSeconds    int    `yaml:"round_budget_seconds"`
+	SampleConcurrency     int    `yaml:"sample_concurrency"`
+	ProbeTimeoutMs        int    `yaml:"probe_timeout_ms"`
+	TestURL               string `yaml:"test_url"`
+	ProtectionDays        int    `yaml:"protection_days"`
+	CooldownDays          int    `yaml:"cooldown_days"`
+	HistoryDays           int    `yaml:"history_days"`
+	RawRetentionHours     int    `yaml:"raw_retention_hours"`
 }
 
 // Filter modes accepted by Health.FilterMode. The zero value means "unset".
@@ -114,12 +126,21 @@ const (
 // section at all (or leaves individual fields empty).
 func HealthDefaults() Health {
 	return Health{
-		Enabled:    false,
-		FilterMode: HealthFilterBoth,
-		MinScore:   60,
-		MaxLatency: 300,
-		MaxCost:    400,
-		MinTests:   21,
+		Enabled:               false,
+		FilterMode:            HealthFilterBoth,
+		MinScore:              60,
+		MaxLatency:            300,
+		MaxCost:               400,
+		MinTests:              21,
+		SampleIntervalMinutes: 10,
+		RoundBudgetSeconds:    240,
+		SampleConcurrency:     32,
+		ProbeTimeoutMs:        5000,
+		TestURL:               "http://www.google.com/blank.html",
+		ProtectionDays:        3,
+		CooldownDays:          7,
+		HistoryDays:           7,
+		RawRetentionHours:     24,
 	}
 }
 

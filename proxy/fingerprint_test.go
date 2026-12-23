@@ -155,7 +155,8 @@ func TestFingerprintIgnoresNonIdentityFields(t *testing.T) {
 }
 
 // TestDeduplicateProxiesUsesCredentialAwareKey checks the replacement rule end to
-// end: same host/port but different credentials are now two nodes.
+// end: same host/port but different credentials are now two nodes, and a later
+// configuration for an existing fingerprint replaces the earlier one.
 func TestDeduplicateProxiesUsesCredentialAwareKey(t *testing.T) {
 	nodes := []map[string]any{
 		{"name": "first", "type": "ss", "server": "a.example.com", "port": 443, "password": "p1"},
@@ -170,8 +171,8 @@ func TestDeduplicateProxiesUsesCredentialAwareKey(t *testing.T) {
 	if len(got) != 5 {
 		t.Fatalf("expected 5 survivors, got %d: %v", len(got), got)
 	}
-	if got[0]["name"] != "first" {
-		t.Fatalf("first occurrence must win, got %v", got[0]["name"])
+	if got[0]["name"] != "duplicate-of-first" {
+		t.Fatalf("last occurrence must win while keeping the first position, got %v", got[0]["name"])
 	}
 	if got[1]["name"] != "rotated" {
 		t.Fatalf("a rotated credential must survive de-duplication, got %v", got[1]["name"])

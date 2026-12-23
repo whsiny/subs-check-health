@@ -129,8 +129,10 @@ func (app *App) newRouter() (*gin.Engine, error) {
 			api.POST("/export/:target", app.generateExport)
 			api.DELETE("/export/:target", app.disableExport)
 
-			// 健康度只读API：节点评分列表（与输出目录的 health-scores.txt 同源）
+			// 健康度只读API：节点评分列表（与输出目录的 health-nodes.txt 同源）
 			api.GET("/health/nodes", app.getHealthNodes)
+			api.GET("/health/overview", app.getHealthOverview)
+			api.POST("/health/clear-history", app.clearHealthHistory)
 		}
 
 		// 配置页面
@@ -144,6 +146,11 @@ func (app *App) newRouter() (*gin.Engine, error) {
 		// Results page
 		router.GET("/admin/results", func(c *gin.Context) {
 			c.HTML(http.StatusOK, "results.html", gin.H{"nav": "results"})
+		})
+
+		// Health page
+		router.GET("/admin/health", func(c *gin.Context) {
+			c.HTML(http.StatusOK, "health.html", gin.H{"nav": "health"})
 		})
 	} else {
 		slog.Info("Web控制面板已禁用")
@@ -342,7 +349,7 @@ func (app *App) triggerCheckHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "已触发检测"})
 }
 
-// getHealthNodes 只读返回健康度评分列表，与输出目录的 health-scores.txt 同源。
+// getHealthNodes 只读返回健康度评分列表，与输出目录的 health-nodes.txt 同源。
 // 节点配置中的凭据不会出现在这里：只返回名称、协议、server、port 与评分。
 func (app *App) getHealthNodes(c *gin.Context) {
 	manager := health.Current()
@@ -356,6 +363,35 @@ func (app *App) getHealthNodes(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// getHealthOverview returns the health page snapshot without node addresses.
+func (app *App) getHealthOverview(c *gin.Context) {
+	manager := health.Current()
+	if manager == nil {
+		c.JSON(http.StatusOK, health.OverviewResponse{})
+		return
+	}
+	resp, err := manager.OverviewResponse()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// clearHealthHistory clears health samples and resets node protection windows.
+func (app *App) clearHealthHistory(c *gin.Context) {
+	manager := health.Current()
+	if manager == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "健康度模块未启用"})
+		return
+	}
+	if err := manager.ClearHistory(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "健康度历史已清空，节点保护期已重置"})
 }
 
 // forceCloseHandler 强制关闭

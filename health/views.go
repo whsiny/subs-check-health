@@ -20,7 +20,7 @@ import (
 // every scoring pass. Its exposure level matches all.yaml (plain file on the
 // HTTP file service), so it carries no secrets: node names, host:port and
 // scores only — never passwords, UUIDs or the original config.
-const ListFileName = "health-scores.txt"
+const ListFileName = "health-nodes.txt"
 
 // NodeView is a read-only per-node health snapshot for the list file and the
 // /api/health/nodes endpoint.
@@ -97,17 +97,37 @@ func joinHostPort(v NodeView) string {
 	return v.Server + ":" + v.Port
 }
 
-// sortViews orders by Score descending, then Median ascending, then identity, so
-// the best nodes head the list. Nodes without a valid score (-1) sink to the end.
+// sortViews orders by Cost ascending, then Median ascending, Score descending,
+// Name ascending and address ascending. Nodes without a valid Cost (-1) sink to
+// the end; the remaining keys make the order deterministic.
 func sortViews(views []NodeView) {
 	slices.SortStableFunc(views, func(a, b NodeView) int {
+		aValid, bValid := validCost(a.Cost), validCost(b.Cost)
+		if aValid != bValid {
+			if aValid {
+				return -1
+			}
+			return 1
+		}
+		var costCmp int
+		if aValid {
+			costCmp = cmp.Compare(a.Cost, b.Cost)
+		}
 		return cmp.Or(
-			cmp.Compare(b.Score, a.Score),
+			costCmp,
 			cmp.Compare(a.MedianMs, b.MedianMs),
+			cmp.Compare(b.Score, a.Score),
 			strings.Compare(a.Name, b.Name),
 			strings.Compare(joinHostPort(a), joinHostPort(b)),
 		)
 	})
+}
+
+// validCost reports whether a Cost can take part in the ranking. The view layer
+// uses -1 for "no valid Cost"; NaN and +Inf are rejected here as well so a
+// directly constructed NodeView cannot poison the order.
+func validCost(cost float64) bool {
+	return cost >= 0 && !math.IsInf(cost, 1)
 }
 
 // ViewSummary aggregates the node views for logs and the API.
@@ -162,7 +182,14 @@ func summarizeViews(views []NodeView) ViewSummary {
 	return s
 }
 
-// renderHealthList produces the whole health-scores.txt content.
+// formatListCost renders a Cost value with at most one decimal, dropping a
+// trailing ".0" so integer costs read like the documented examples.
+func formatListCost(cost float64) string {
+	text := strconv.FormatFloat(cost, 'f', 1, 64)
+	return strings.TrimSuffix(text, ".0")
+}
+
+// renderHealthList produces the whole health-nodes.txt content.
 func renderHealthList(views []NodeView, health config.Health, at int64) []byte {
 	s := summarizeViews(views)
 	var b strings.Builder
@@ -174,10 +201,10 @@ func renderHealthList(views []NodeView, health config.Health, at int64) []byte {
 	fmt.Fprintf(&b, "# 节点: 总数=%d 保护期内=%d 通过=%d 排除=%d 待删除=%d 无有效评分=%d\n",
 		s.Total, s.Protected, s.Pass, s.Excluded, s.PendingDelete, s.NoScore)
 	fmt.Fprintf(&b, "# 状态: protected=3天保护期内(不参与正式检测,不删除) pass=通过筛选 excluded=未通过而排除 pending_delete=已标记待删除\n")
-	fmt.Fprintf(&b, "# 排序: Score 降序；Score 列为 n/a 表示 7 天内有效样本不足 3 次（只排除不删除）\n")
+	fmt.Fprintf(&b, "# 排序: Cost 升序（无效 Cost 置后）；Median 升序；Score 降序；Name 升序；节点地址升序\n")
+	fmt.Fprintf(&b, "# 格式: 节点名称 [Cost:...] [Score:...] [Median:...] [Tests:...] [Avail:...] [Status:...] [Protocol:...] [Server:...]\n")
+	fmt.Fprintf(&b, "# Score=n/a 表示 7 天内有效样本不足 3 次（只排除不删除）\n")
 	fmt.Fprintf(&b, "# Cost: Bettbox Cost=(Median+100)/(Score/100)^2；n/a 表示没有有效评分或没有成功样本\n")
-	fmt.Fprintf(&b, "# %5s %8s %9s %6s %7s %-16s %-10s %-48s %s\n",
-		"Score", "Cost", "Median", "Tests", "Avail", "Status", "Protocol", "Server:Port", "Name")
 
 	for _, v := range views {
 		score := strconv.Itoa(v.Score)
@@ -186,11 +213,15 @@ func renderHealthList(views []NodeView, health config.Health, at int64) []byte {
 		}
 		cost := "n/a"
 		if v.Cost >= 0 {
-			cost = strconv.FormatFloat(v.Cost, 'f', 1, 64)
+			cost = formatListCost(v.Cost)
 		}
-		fmt.Fprintf(&b, "  %5s %8s %6dms %6d %6.1f%% %-16s %-10s %-48s %s\n",
-			score, cost, v.MedianMs, v.Tests, v.Availability*100,
-			viewStatusText(v), v.Protocol, joinHostPort(v), cleanName(v.Name, 64))
+		name := cleanName(v.Name, 64)
+		if name == "" {
+			name = "(未命名)"
+		}
+		fmt.Fprintf(&b, "%s [Cost:%s] [Score:%s] [Median:%dms] [Tests:%d] [Avail:%.1f%%] [Status:%s] [Protocol:%s] [Server:%s]\n",
+			name, cost, score, v.MedianMs, v.Tests, v.Availability*100,
+			viewStatusText(v), v.Protocol, joinHostPort(v))
 	}
 	return []byte(b.String())
 }
@@ -295,9 +326,10 @@ func (m *Manager) allViews(at int64) ([]NodeView, error) {
 	return views, nil
 }
 
-// refreshHealthViews regenerates the list file and emits the score distribution
-// to the log. It is called once per scoring pass (sampling round and formal
-// check), so the file on disk is always from the latest pass.
+// refreshHealthViews regenerates the list file. It is called once per scoring
+// pass (sampling round and formal check), so the file on disk is always from the
+// latest pass. Routine health information is read from the Web UI, the API and
+// this file rather than logged.
 func (m *Manager) refreshHealthViews(at int64) {
 	views, err := m.allViews(at)
 	if err != nil {
@@ -307,61 +339,46 @@ func (m *Manager) refreshHealthViews(at int64) {
 	if err := writeListFile(defaultListPath(), views, m.health, at); err != nil {
 		slog.Error("健康度列表写入失败", "err", err)
 	}
-	m.logScoreSummary(views)
 }
 
-// logScoreSummary logs a readable one-line distribution of the current pool:
-// score bands and cost bands, both with counts. Node-level top/bottom lists were
-// removed on request. Node names are never logged here.
-func (m *Manager) logScoreSummary(views []NodeView) {
-	s := summarizeViews(views)
-	slog.Info("健康度评分分布",
-		"总数", s.Total,
-		"保护期内", s.Protected,
-		"通过", s.Pass,
-		"排除", s.Excluded,
-		"待删除", s.PendingDelete,
-		"分数段", scoreBandText(s),
-		"成本段", costBandText(views),
-	)
+// costBandSummary counts the four Cost bands plus invalid values.
+type costBandSummary struct {
+	LE300    int `json:"le300"`
+	B301_500 int `json:"b301_500"`
+	B501_799 int `json:"b501_799"`
+	GE800    int `json:"ge800"`
+	Invalid  int `json:"invalid"`
 }
 
-// scoreBandText renders the score histogram with percentages of the scored nodes.
-func scoreBandText(s ViewSummary) string {
-	den := s.Total - s.NoScore
-	if den < 0 {
-		den = 0
-	}
-	pct := func(n int) string {
-		if den == 0 {
-			return "0.0%"
-		}
-		return fmt.Sprintf("%.1f%%", float64(n)*100/float64(den))
-	}
-	return fmt.Sprintf("≥90=%d(%s) 80-89=%d(%s) 70-79=%d(%s) 60-69=%d(%s) 40-59=%d(%s) <40=%d(%s) 无有效=%d",
-		s.B90, pct(s.B90), s.B80, pct(s.B80), s.B70, pct(s.B70),
-		s.B60, pct(s.B60), s.B40, pct(s.B40), s.Below, pct(s.Below), s.NoScore)
-}
-
-// costBandText renders the Cost distribution in the bands used by the reference
-// Bettbox filter (max_cost typically 400).
-func costBandText(views []NodeView) string {
-	var lt200, c200, c400, ge800, invalid int
+// summarizeCostBands assigns every valid Cost to exactly one band:
+// ≤300, 301-500, 501-799 (values below 800), ≥800.
+func summarizeCostBands(views []NodeView) costBandSummary {
+	var s costBandSummary
 	for _, v := range views {
 		switch {
-		case v.Cost < 0:
-			invalid++
-		case v.Cost < 200:
-			lt200++
-		case v.Cost < 400:
-			c200++
+		case !validCost(v.Cost):
+			s.Invalid++
+		case v.Cost <= 300:
+			s.LE300++
+		case v.Cost <= 500:
+			s.B301_500++
 		case v.Cost < 800:
-			c400++
+			s.B501_799++
 		default:
-			ge800++
+			s.GE800++
 		}
 	}
-	return fmt.Sprintf("<200=%d 200-399=%d 400-799=%d ≥800=%d 无效=%d", lt200, c200, c400, ge800, invalid)
+	return s
+}
+
+// String renders the Cost distribution; the invalid count is omitted when zero.
+func (s costBandSummary) String() string {
+	text := fmt.Sprintf("Cost[≤300:%d 301-500:%d 501-799:%d ≥800:%d",
+		s.LE300, s.B301_500, s.B501_799, s.GE800)
+	if s.Invalid > 0 {
+		text += fmt.Sprintf(" 无效:%d", s.Invalid)
+	}
+	return text + "]"
 }
 
 // NodesResponse builds the payload of GET /api/health/nodes.

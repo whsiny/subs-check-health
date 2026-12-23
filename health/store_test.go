@@ -3,6 +3,7 @@ package health
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/beck-8/subs-check/config"
 	proxies "github.com/beck-8/subs-check/proxy"
@@ -59,7 +60,7 @@ func alignedBase() int64 {
 	return int64(epoch) + 12000*int64(hourSpan) + 600
 }
 
-func TestDiscoverKeepsOriginalConfigAndProtection(t *testing.T) {
+func TestDiscoverOverwritesConfigAndPreservesHistory(t *testing.T) {
 	store := newTestStore(t)
 	base := alignedBase()
 
@@ -93,9 +94,15 @@ func TestDiscoverKeepsOriginalConfigAndProtection(t *testing.T) {
 		t.Fatalf("original config was not stored: %v", entry.Node.Config["password"])
 	}
 
-	// The same fingerprint seen again must keep the stored configuration and only
-	// move last_seen_at. Only fields outside the fingerprint may differ here: the
-	// credential is part of the identity, so changing it would be a different node.
+	fingerprint := mustFingerprint(t, original)
+	if err := store.AppendSamples([]PendingSample{{Fingerprint: fingerprint, Sec: base, Delay: 120}}, base); err != nil {
+		t.Fatalf("AppendSamples: %v", err)
+	}
+
+	// The same fingerprint seen again is the same node: the fresh configuration
+	// replaces the stored one, while identity, protection and health history stay.
+	// Only fields outside the fingerprint may differ here: the credential is part
+	// of the identity, so changing it would be a different node.
 	renamed := testNode("renamed", "a.example.com", 443)
 	renamed["cipher"] = "chacha20-ietf-poly1305"
 	added, known, cooling, err = store.Discover([]map[string]any{renamed}, base+120)
@@ -117,17 +124,86 @@ func TestDiscoverKeepsOriginalConfigAndProtection(t *testing.T) {
 	if entry.Node.FirstSeenAt != base {
 		t.Fatalf("first_seen_at must not move, got %d", entry.Node.FirstSeenAt)
 	}
-	if entry.Node.Name != "original-name" {
-		t.Fatalf("stored config must win, name = %q", entry.Node.Name)
+	if entry.Node.Name != "renamed" {
+		t.Fatalf("fresh name must overwrite the stored one, name = %q", entry.Node.Name)
 	}
-	if entry.Node.Config["cipher"] != "aes-128-gcm" {
-		t.Fatalf("stored config must win, cipher = %v", entry.Node.Config["cipher"])
+	if entry.Node.Config["cipher"] != "chacha20-ietf-poly1305" {
+		t.Fatalf("fresh config must overwrite the stored one, cipher = %v", entry.Node.Config["cipher"])
 	}
 	if entry.Node.Config["password"] != "secret" {
-		t.Fatalf("stored config must win, password = %v", entry.Node.Config["password"])
+		t.Fatalf("fresh config lost the credential, password = %v", entry.Node.Config["password"])
 	}
 	if want := base + int64(ProtectionDuration.Seconds()); entry.Node.ProtectionUntil != want {
 		t.Fatalf("protection window must not be reset, got %d want %d", entry.Node.ProtectionUntil, want)
+	}
+
+	buckets, err := store.LoadAllBuckets(base)
+	if err != nil {
+		t.Fatalf("LoadAllBuckets: %v", err)
+	}
+	if len(buckets[fingerprint]) != 1 || buckets[fingerprint][0].Total != 1 {
+		t.Fatalf("health history must survive a config overwrite, got %+v", buckets[fingerprint])
+	}
+}
+
+func TestClearHistoryResetsProtection(t *testing.T) {
+	store := newTestStore(t)
+	base := alignedBase()
+	node := testNode("clear-node", "clear.example.com", 443)
+	if _, _, _, err := store.Discover([]map[string]any{node}, base); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	fingerprint := mustFingerprint(t, node)
+	if err := store.AppendSamples([]PendingSample{{Fingerprint: fingerprint, Sec: base, Delay: 120}}, base); err != nil {
+		t.Fatalf("AppendSamples: %v", err)
+	}
+	if err := store.MarkPendingDelete([]string{fingerprint}, "test", base+10); err != nil {
+		t.Fatalf("MarkPendingDelete: %v", err)
+	}
+
+	at := base + 100
+	if err := store.ClearHistory(at); err != nil {
+		t.Fatalf("ClearHistory: %v", err)
+	}
+	entries, err := store.LoadPoolAll()
+	if err != nil {
+		t.Fatalf("LoadPoolAll: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("pool size = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.Node.PendingDelete {
+		t.Fatal("ClearHistory must clear pending_delete so protected nodes are not removed")
+	}
+	if want := at + int64(ProtectionDuration.Seconds()); entry.Node.ProtectionUntil != want {
+		t.Fatalf("protection_until = %d, want %d", entry.Node.ProtectionUntil, want)
+	}
+	if samples, err := store.LoadRawSamples(fingerprint, at); err != nil || len(samples) != 0 {
+		t.Fatalf("raw samples after clear = %v, %v", samples, err)
+	}
+	if buckets, err := store.LoadAllBuckets(at); err != nil || len(buckets[fingerprint]) != 0 {
+		t.Fatalf("hour buckets after clear = %v, %v", buckets, err)
+	}
+}
+
+func TestSetPolicyControlsProtection(t *testing.T) {
+	store := newTestStore(t)
+	base := alignedBase()
+	store.SetPolicy(48*time.Hour, 3*24*time.Hour, 2*24*time.Hour, 12*time.Hour)
+	node := testNode("policy-node", "policy.example.com", 443)
+	if _, _, _, err := store.Discover([]map[string]any{node}, base); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	entries, err := store.LoadPool()
+	if err != nil {
+		t.Fatalf("LoadPool: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("pool size = %d, want 1", len(entries))
+	}
+	if want := base + int64(48*time.Hour/time.Second); entries[0].Node.ProtectionUntil != want {
+		t.Fatalf("protection_until = %d, want %d", entries[0].Node.ProtectionUntil, want)
 	}
 }
 

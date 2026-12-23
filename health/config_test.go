@@ -6,6 +6,20 @@ import (
 	"github.com/beck-8/subs-check/config"
 )
 
+func withRuntimeDefaults(h config.Health) config.Health {
+	d := config.HealthDefaults()
+	h.SampleIntervalMinutes = d.SampleIntervalMinutes
+	h.RoundBudgetSeconds = d.RoundBudgetSeconds
+	h.SampleConcurrency = d.SampleConcurrency
+	h.ProbeTimeoutMs = d.ProbeTimeoutMs
+	h.TestURL = d.TestURL
+	h.ProtectionDays = d.ProtectionDays
+	h.CooldownDays = d.CooldownDays
+	h.HistoryDays = d.HistoryDays
+	h.RawRetentionHours = d.RawRetentionHours
+	return h
+}
+
 func TestNormalizeRepairsInvalidValues(t *testing.T) {
 	cases := []struct {
 		name string
@@ -15,32 +29,32 @@ func TestNormalizeRepairsInvalidValues(t *testing.T) {
 		{
 			name: "empty filter mode falls back to both",
 			in:   config.Health{FilterMode: "", MinScore: 60, MaxLatency: 300},
-			want: config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300}),
 		},
 		{
 			name: "unknown filter mode falls back to both",
 			in:   config.Health{FilterMode: "everything", MinScore: 60, MaxLatency: 300},
-			want: config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300}),
 		},
 		{
 			name: "known modes are preserved",
 			in:   config.Health{FilterMode: config.HealthFilterScore, MinScore: 10, MaxLatency: 5},
-			want: config.Health{FilterMode: config.HealthFilterScore, MinScore: 10, MaxLatency: 5},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterScore, MinScore: 10, MaxLatency: 5}),
 		},
 		{
 			name: "min score is clamped",
 			in:   config.Health{FilterMode: config.HealthFilterBoth, MinScore: 250, MaxLatency: 300},
-			want: config.Health{FilterMode: config.HealthFilterBoth, MinScore: 100, MaxLatency: 300},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterBoth, MinScore: 100, MaxLatency: 300}),
 		},
 		{
 			name: "negative min score is clamped",
 			in:   config.Health{FilterMode: config.HealthFilterBoth, MinScore: -5, MaxLatency: 300},
-			want: config.Health{FilterMode: config.HealthFilterBoth, MinScore: 0, MaxLatency: 300},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterBoth, MinScore: 0, MaxLatency: 300}),
 		},
 		{
 			name: "non-positive latency falls back to the default",
 			in:   config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 0},
-			want: config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300},
+			want: withRuntimeDefaults(config.Health{FilterMode: config.HealthFilterBoth, MinScore: 60, MaxLatency: 300}),
 		},
 	}
 	for _, tc := range cases {
@@ -56,6 +70,23 @@ func TestNormalizeRepairsInvalidValues(t *testing.T) {
 
 func TestNormalizeAcceptsNil(t *testing.T) {
 	Normalize(nil) // must not panic
+}
+
+func TestNormalizeFillsRuntimeDefaults(t *testing.T) {
+	h := config.Health{FilterMode: config.HealthFilterBoth, MaxLatency: 300}
+	Normalize(&h)
+	d := config.HealthDefaults()
+	if h.SampleIntervalMinutes != d.SampleIntervalMinutes ||
+		h.RoundBudgetSeconds != d.RoundBudgetSeconds ||
+		h.SampleConcurrency != d.SampleConcurrency ||
+		h.ProbeTimeoutMs != d.ProbeTimeoutMs ||
+		h.TestURL != d.TestURL ||
+		h.ProtectionDays != d.ProtectionDays ||
+		h.CooldownDays != d.CooldownDays ||
+		h.HistoryDays != d.HistoryDays ||
+		h.RawRetentionHours != d.RawRetentionHours {
+		t.Fatalf("runtime defaults not filled: %+v", h)
+	}
 }
 
 func TestPassesByMode(t *testing.T) {

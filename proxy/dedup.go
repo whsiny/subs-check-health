@@ -11,12 +11,13 @@ import (
 // of whether the health module is enabled. See Fingerprint for why the credential
 // participates.
 //
-// The first occurrence wins, so the caller controls precedence by ordering the
-// slice (check.Check puts keep-days history and the node pool first, then the
-// current subscription). Nodes whose identifying fields cannot be extracted are
-// dropped with a debug log: mihomo cannot build an adapter for them either.
+// The last occurrence wins: check.Check appends the current subscription after
+// keep-days history, so a fresh configuration replaces an older one with the same
+// fingerprint. The slot stays at the first occurrence's position, which keeps
+// the output order stable. Nodes whose identifying fields cannot be extracted
+// are dropped with a debug log: mihomo cannot build an adapter for them either.
 func DeduplicateProxies(proxies []map[string]any) []map[string]any {
-	seenKeys := make(map[string]bool, len(proxies))
+	index := make(map[string]int, len(proxies))
 	result := make([]map[string]any, 0, len(proxies))
 	dropped := 0
 
@@ -26,10 +27,11 @@ func DeduplicateProxies(proxies []map[string]any) []map[string]any {
 			dropped++
 			continue
 		}
-		if seenKeys[key] {
+		if i, seen := index[key]; seen {
+			result[i] = proxy
 			continue
 		}
-		seenKeys[key] = true
+		index[key] = len(result)
 		result = append(result, proxy)
 	}
 

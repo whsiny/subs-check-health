@@ -6,7 +6,8 @@ import (
 	"log/slog"
 )
 
-// RawSampleRetention bounds how long individual samples are kept.
+// RawSampleRetention is the default lifetime of individual samples; config can
+// override it through raw_retention_hours.
 //
 // Samples are folded into health_hours the moment they are accepted, so the raw
 // rows only exist to (a) keep the de-duplication window exact and (b) leave an
@@ -47,7 +48,7 @@ func (s *Store) queryNodeState(fingerprint string, at int64) (nodeSampleState, e
 	var tests int
 	err := s.db.QueryRow(
 		`SELECT COALESCE(SUM(total), 0) FROM health_hours WHERE fingerprint = ? AND hour >= ?`,
-		fingerprint, hourOf(at-retention),
+		fingerprint, hourOf(at-s.historyRetention),
 	).Scan(&tests)
 	if err != nil {
 		return nodeSampleState{}, fmt.Errorf("统计历史样本数失败: %w", err)
@@ -56,7 +57,7 @@ func (s *Store) queryNodeState(fingerprint string, at int64) (nodeSampleState, e
 	var lastSec sql.NullInt64
 	err = s.db.QueryRow(
 		`SELECT MAX(sec) FROM health_samples WHERE fingerprint = ? AND sec > ?`,
-		fingerprint, at-RawSampleRetention,
+		fingerprint, at-s.rawRetention,
 	).Scan(&lastSec)
 	if err != nil {
 		return nodeSampleState{}, fmt.Errorf("读取最近样本时间失败: %w", err)
@@ -210,7 +211,7 @@ func (s *Store) LoadAllBuckets(at int64) (map[string][]HourBucket, error) {
 	rows, err := s.db.Query(
 		`SELECT fingerprint, hour, total, ok, spikes, median_ms, p90_ms FROM health_hours
 		 WHERE hour >= ? ORDER BY fingerprint, hour`,
-		hourOf(at-retention),
+		hourOf(at-s.historyRetention),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("读取全量小时聚合失败: %w", err)
@@ -243,7 +244,7 @@ func (s *Store) LoadRawSamples(fingerprint string, at int64) ([]Sample, error) {
 
 	rows, err := s.db.Query(
 		`SELECT sec, delay_ms FROM health_samples WHERE fingerprint = ? AND sec > ? ORDER BY sec`,
-		fingerprint, at-RawSampleRetention,
+		fingerprint, at-s.rawRetention,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("读取样本失败: %w", err)
@@ -270,13 +271,13 @@ func (s *Store) Prune(at int64) (samples, hours int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	sampleResult, err := s.db.Exec(`DELETE FROM health_samples WHERE sec <= ?`, at-RawSampleRetention)
+	sampleResult, err := s.db.Exec(`DELETE FROM health_samples WHERE sec <= ?`, at-s.rawRetention)
 	if err != nil {
 		return 0, 0, fmt.Errorf("清理过期样本失败: %w", err)
 	}
 	samples, _ = sampleResult.RowsAffected()
 
-	hourResult, err := s.db.Exec(`DELETE FROM health_hours WHERE hour < ?`, hourOf(at-retention))
+	hourResult, err := s.db.Exec(`DELETE FROM health_hours WHERE hour < ?`, hourOf(at-s.historyRetention))
 	if err != nil {
 		return 0, 0, fmt.Errorf("清理过期小时聚合失败: %w", err)
 	}

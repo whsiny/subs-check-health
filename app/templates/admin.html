@@ -305,7 +305,7 @@
                 </div>
                 <div id="logs" class="logs-container scroll-dark"></div>
                 <div id="progressSection" class="progress-section">
-                    <div id="phaseSteps" class="phase-steps" style="display: none;">
+                    <div id="phaseSteps" class="phase-steps">
                         <div id="phaseStep1" class="phase-step" data-phase="1">
                             <span class="phase-icon"><i class="bi bi-heart-pulse"></i></span>
                             <span class="phase-text">
@@ -720,14 +720,6 @@
 
         // 更新阶段步骤指示器
         function updatePhaseSteps(phase, available, total, phaseResults) {
-            // 检查是否有任何阶段结果
-            const hasResults = phaseResults && (phaseResults['1'] || phaseResults['2'] || phaseResults['3']);
-
-            if (phase === 0 && !hasResults) {
-                dom.phaseSteps.style.display = 'none';
-                return;
-            }
-
             dom.phaseSteps.style.display = 'flex';
 
             for (let i = 1; i <= 3; i++) {

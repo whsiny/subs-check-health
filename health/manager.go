@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -13,11 +14,6 @@ import (
 	proxies "github.com/beck-8/subs-check/proxy"
 	"github.com/beck-8/subs-check/utils"
 )
-
-// probeDrainTimeout bounds how long BeginFormalCheck waits for an in-flight
-// sampling round to unwind after it has been cancelled. One probe is capped at
-// ProbeTimeout, so this is deliberately a little larger.
-const probeDrainTimeout = ProbeTimeout + 5*time.Second
 
 // aliveCheck is injected by the check package. It reuses the project's own
 // node alive probe (CreateClient + platform.CheckAlive, whose HTTP client
@@ -86,10 +82,21 @@ func Open(cfg config.Health) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.SetPolicy(
+		time.Duration(cfg.ProtectionDays)*24*time.Hour,
+		time.Duration(cfg.CooldownDays)*24*time.Hour,
+		time.Duration(cfg.HistoryDays)*24*time.Hour,
+		time.Duration(cfg.RawRetentionHours)*time.Hour,
+	)
+	sampler := NewSampler()
+	sampler.URL = cfg.TestURL
+	sampler.Timeout = time.Duration(cfg.ProbeTimeoutMs) * time.Millisecond
+	sampler.Concurrency = cfg.SampleConcurrency
+	sampler.Budget = time.Duration(cfg.RoundBudgetSeconds) * time.Second
 	manager := &Manager{
 		store:      store,
 		queue:      NewQueue(store),
-		sampler:    NewSampler(),
+		sampler:    sampler,
 		health:     cfg,
 		lastSample: make(map[string]int64),
 		stopCh:     make(chan struct{}),
@@ -101,7 +108,14 @@ func Open(cfg config.Health) (*Manager, error) {
 		"max_latency", cfg.MaxLatency,
 		"max_cost", cfg.MaxCost,
 		"min_tests", cfg.MinTests,
-		"sample_concurrency", SampleConcurrency,
+		"sample_interval", time.Duration(cfg.SampleIntervalMinutes)*time.Minute,
+		"round_budget", time.Duration(cfg.RoundBudgetSeconds)*time.Second,
+		"sample_concurrency", cfg.SampleConcurrency,
+		"probe_timeout", time.Duration(cfg.ProbeTimeoutMs)*time.Millisecond,
+		"protection_days", cfg.ProtectionDays,
+		"cooldown_days", cfg.CooldownDays,
+		"history_days", cfg.HistoryDays,
+		"raw_retention_hours", cfg.RawRetentionHours,
 		"unified_delay", true,
 		"db", store.Path(),
 	)
@@ -119,30 +133,52 @@ func (m *Manager) Start() {
 func (m *Manager) loop() {
 	defer m.wg.Done()
 
-	timer := time.NewTimer(SampleInterval)
+	interval := m.samplingInterval()
+	timer := time.NewTimer(interval)
 	defer timer.Stop()
-	m.markNext(SampleInterval)
+	m.markNext(interval)
 
 	for {
 		select {
 		case <-m.stopCh:
 			return
 		case <-m.wakeCh:
-			// The end of a formal check restarts the 300s countdown.
+			// The end of a formal check restarts the 600s countdown.
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
 				default:
 				}
 			}
-			timer.Reset(SampleInterval)
-			m.markNext(SampleInterval)
+			interval := m.samplingInterval()
+			timer.Reset(interval)
+			m.markNext(interval)
 		case <-timer.C:
 			m.runRound()
-			timer.Reset(SampleInterval)
-			m.markNext(SampleInterval)
+			interval := m.samplingInterval()
+			timer.Reset(interval)
+			m.markNext(interval)
 		}
 	}
+}
+
+// samplingInterval returns the configured period, falling back to the built-in
+// default when a Manager is constructed directly in tests.
+func (m *Manager) samplingInterval() time.Duration {
+	if m.health.SampleIntervalMinutes > 0 {
+		return time.Duration(m.health.SampleIntervalMinutes) * time.Minute
+	}
+	return SampleInterval
+}
+
+// probeDrainTimeout bounds how long BeginFormalCheck waits for an in-flight
+// sampling round to unwind after it has been cancelled.
+func (m *Manager) probeDrainTimeout() time.Duration {
+	timeout := ProbeTimeout
+	if m.health.ProbeTimeoutMs > 0 {
+		timeout = time.Duration(m.health.ProbeTimeoutMs) * time.Millisecond
+	}
+	return timeout + 5*time.Second
 }
 
 // markNext records when the next round is due, for the read-only status view.
@@ -199,7 +235,10 @@ func (m *Manager) sampleOnce(ctx context.Context, done chan struct{}) SampleOutc
 	ordered := m.orderByLeastRecentlySampled(entries)
 	outcome := m.sampler.Sample(ctx, ordered, m.queue)
 	if ctx.Err() != nil {
-		slog.Debug("健康度采样被取消，本轮样本已丢弃")
+		slog.Debug("本轮健康度采样已取消，样本已丢弃",
+			"被取消", outcome.Cancelled,
+			"配置无效", outcome.Invalid,
+		)
 		return outcome
 	}
 	if outcome.Attempted > 0 {
@@ -207,7 +246,7 @@ func (m *Manager) sampleOnce(ctx context.Context, done chan struct{}) SampleOutc
 	}
 
 	m.queue.Flush(false)
-	candidates, counts, scoreErr := m.scoreAll(at)
+	_, _, scoreErr := m.scoreAll(at)
 	if scoreErr != nil {
 		slog.Error("健康度评分失败", "err", scoreErr)
 	}
@@ -215,7 +254,6 @@ func (m *Manager) sampleOnce(ctx context.Context, done chan struct{}) SampleOutc
 		slog.Error("健康度数据清理失败", "err", err)
 	}
 
-	m.logPoolSummary(at, outcome, counts, len(candidates), len(ordered))
 	m.refreshHealthViews(at)
 	return outcome
 }
@@ -251,32 +289,6 @@ func (m *Manager) markSampled(entries []PoolEntry, at int64) {
 	}
 }
 
-// logPoolSummary emits the one-line pool overview that stands in for a dedicated
-// UI. It reports counts only: node configurations carry credentials and must
-// never reach the log.
-func (m *Manager) logPoolSummary(at int64, outcome SampleOutcome, counts DecisionCounts, candidates, pool int) {
-	poolCounts, err := m.store.Counts(at)
-	if err != nil {
-		slog.Debug("读取健康度节点池统计失败", "err", err)
-		return
-	}
-	uncovered := max(pool-outcome.Attempted, 0)
-	slog.Info("健康度节点池概况",
-		"池内节点", poolCounts.Pool,
-		"保护期内", poolCounts.Protected,
-		"待删除", poolCounts.PendingDelete,
-		"冷却中", poolCounts.Blacklisted,
-		"本轮覆盖", outcome.Attempted,
-		"本轮未覆盖", uncovered,
-		"采样成功", outcome.OK,
-		"采样失败", outcome.Failed,
-		"配置无效", outcome.Invalid,
-		"被取消", outcome.Cancelled,
-		"通过筛选", candidates,
-		"标记删除", counts.Delete,
-	)
-}
-
 // BeginFormalCheck pauses sampling for the duration of a formal check.
 //
 // It cancels the in-flight round, waits for it to unwind, and drains the sample
@@ -296,19 +308,20 @@ func (m *Manager) BeginFormalCheck() {
 		cancel()
 	}
 	if done != nil {
+		timeout := m.probeDrainTimeout()
 		select {
 		case <-done:
-		case <-time.After(probeDrainTimeout):
+		case <-time.After(timeout):
 			// Cancellation is cooperative inside URLTest; if a transport ignored
 			// it we still must not block the formal check forever.
-			slog.Error("健康度采样未能在超时内结束，正式检测继续", "timeout", probeDrainTimeout)
+			slog.Error("健康度采样未能在超时内结束，正式检测继续", "timeout", timeout)
 		}
 	}
 	m.queue.Flush(true)
 }
 
 // EndFormalCheck releases the pause, removes the nodes that were marked for
-// deletion during the check and restarts the 300s countdown.
+// deletion during the check and restarts the 600s countdown.
 func (m *Manager) EndFormalCheck() {
 	if m == nil {
 		return
@@ -334,6 +347,23 @@ func (m *Manager) EndFormalCheck() {
 	case m.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// ClearHistory removes all samples and scores and restarts the protection
+// window for every pooled node.
+func (m *Manager) ClearHistory() error {
+	if m == nil {
+		return nil
+	}
+	at := now()
+	if err := m.store.ClearHistory(at); err != nil {
+		return err
+	}
+	m.sampleMu.Lock()
+	m.lastSample = make(map[string]int64)
+	m.sampleMu.Unlock()
+	m.refreshHealthViews(at)
+	return nil
 }
 
 // MarkGrace restarts the failure-protection window. It is called when the
@@ -441,7 +471,7 @@ func (m *Manager) prefilterNewNodes(nodes []map[string]any) []map[string]any {
 			passed++
 		}
 	}
-	slog.Info("入池预筛完成",
+	slog.Debug("入池预筛完成",
 		"新节点", len(pending),
 		"通过", passed,
 		"淘汰", len(pending)-passed,
@@ -474,9 +504,16 @@ func (m *Manager) SelectForFormalCheck(discovered []map[string]any) []map[string
 		slog.Error("节点池写入失败，本轮不进入正式检测", "err", err)
 		return nil
 	}
-	slog.Info("节点池更新", "新增", added, "已存在", known, "冷却中", cooling)
+	poolTotal := added + known
+	if poolCounts, countErr := m.store.Counts(at); countErr != nil {
+		slog.Error("读取健康度节点池统计失败", "err", countErr)
+	} else {
+		poolTotal = poolCounts.Pool
+	}
+	slog.Info(fmt.Sprintf("节点池总数：%d，本轮新增节点数：%d", poolTotal, added))
+	slog.Debug("节点池更新", "新增", added, "已存在", known, "冷却中", cooling)
 
-	candidates, counts, err := m.scoreAll(at)
+	candidates, _, err := m.scoreAll(at)
 	if err != nil {
 		slog.Error("健康度评分失败，本轮不进入正式检测", "err", err)
 		return nil
@@ -496,14 +533,8 @@ func (m *Manager) SelectForFormalCheck(discovered []map[string]any) []map[string
 		result = append(result, entry.Node.Config)
 	}
 	if excludedByType > 0 {
-		slog.Info("健康度候选按 node-type 排除", "count", excludedByType, "node_type", allowed)
+		slog.Debug("健康度候选按 node-type 排除", "count", excludedByType, "node_type", allowed)
 	}
-	slog.Info("健康度筛选完成",
-		"通过筛选", len(result),
-		"保护期内", counts.Protected,
-		"排除", counts.Excluded,
-		"标记删除", counts.Delete,
-	)
 	m.refreshHealthViews(at)
 	return result
 }
@@ -572,11 +603,16 @@ func (m *Manager) scoreAll(at int64) ([]PoolEntry, DecisionCounts, error) {
 	if err := m.store.SaveStats(records, at); err != nil {
 		return nil, counts, err
 	}
+	deletedCount := 0
 	for reason, fingerprints := range deletions {
 		if err := m.store.MarkPendingDelete(fingerprints, reason, at); err != nil {
 			return nil, counts, err
 		}
-		slog.Warn("健康度标记节点待删除", "count", len(fingerprints), "reason", reason)
+		deletedCount += len(fingerprints)
+		slog.Debug("健康度标记节点待删除明细", "count", len(fingerprints), "reason", reason)
+	}
+	if deletedCount > 0 {
+		slog.Info("健康度标记待删除", "数量", deletedCount)
 	}
 	return candidates, counts, nil
 }

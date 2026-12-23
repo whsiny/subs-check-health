@@ -9,8 +9,8 @@ import (
 	"github.com/beck-8/subs-check/config"
 )
 
-// ProtectionDuration is the fixed 3-day grace window a node gets after it first
-// enters the pool. It is measured from first_seen_at and is never reset.
+// ProtectionDuration is the default 3-day grace window a node gets after it
+// first enters the pool. Config can override the default through protection_days.
 const ProtectionDuration = 3 * 24 * time.Hour
 
 // Normalize validates the health section after every config load, including hot
@@ -48,6 +48,35 @@ func Normalize(health *config.Health) {
 	if health.MinTests < 0 {
 		slog.Warn("health.min_tests 为负数，已按 0(不限制) 处理", "value", health.MinTests)
 		health.MinTests = 0
+	}
+
+	defaults := config.HealthDefaults()
+	if health.SampleIntervalMinutes <= 0 {
+		health.SampleIntervalMinutes = defaults.SampleIntervalMinutes
+	}
+	if health.RoundBudgetSeconds <= 0 {
+		health.RoundBudgetSeconds = defaults.RoundBudgetSeconds
+	}
+	if health.SampleConcurrency <= 0 {
+		health.SampleConcurrency = defaults.SampleConcurrency
+	}
+	if health.ProbeTimeoutMs <= 0 {
+		health.ProbeTimeoutMs = defaults.ProbeTimeoutMs
+	}
+	if health.TestURL == "" {
+		health.TestURL = defaults.TestURL
+	}
+	if health.ProtectionDays <= 0 {
+		health.ProtectionDays = defaults.ProtectionDays
+	}
+	if health.CooldownDays <= 0 {
+		health.CooldownDays = defaults.CooldownDays
+	}
+	if health.HistoryDays <= 0 {
+		health.HistoryDays = defaults.HistoryDays
+	}
+	if health.RawRetentionHours <= 0 {
+		health.RawRetentionHours = defaults.RawRetentionHours
 	}
 }
 
