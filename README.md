@@ -11,21 +11,12 @@
 
 ---
 
-> **本仓库是 [`beck-8/subs-check`](https://github.com/beck-8/subs-check) v1.6.6 的修改版（fork），不是上游官方仓库。**
->
-> - 当前修改版：<https://github.com/whsiny/subs-check-health>
-> - 上游项目：<https://github.com/beck-8/subs-check>
-> - 当前镜像：`ghcr.io/whsiny/subs-check-health:latest`（公开镜像，`linux/amd64`）
-> - 许可证：GPL-3.0（保留上游 `LICENSE`；第三方来源与修改说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）
+> **本仓库是 [`beck-8/subs-check`](https://github.com/beck-8/subs-check) v1.6.6 的修改版。**
 >
 > **当前修改版特点**
 > - 新增独立**健康度模块**：SQLite 节点池、定期 URLTest 采样、Bettbox 健康度评分/Cost、保护期、冷却期和删除策略
 > - 新增健康度 Web 页面 `/admin/health`，以及 `/api/health/nodes`、`/api/health/overview` 只读接口
 > - 健康度运行参数可通过 `health` 配置调整：采样间隔、并发、单轮预算、探测超时、保护期、冷却期、历史保留等
-> - 默认每 10 分钟采样一轮；保护期默认 3 天、冷却期默认 7 天、历史保留默认 7 天
-> - 支持清空健康度历史并重置保护期：`POST /api/health/clear-history`
-> - 精简健康度日志；本轮无候选节点时跳过空的正式检测流水线
-> - 使用 GitHub Actions 自动构建并推送 GHCR 镜像
 
 > **✨ 修复逻辑、简化操作、增加功能、节省内存、一键启动无需配置**
 
