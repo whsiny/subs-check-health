@@ -11,6 +11,22 @@
 
 ---
 
+> **本仓库是 [`beck-8/subs-check`](https://github.com/beck-8/subs-check) v1.6.6 的修改版（fork），不是上游官方仓库。**
+>
+> - 当前修改版：<https://github.com/whsiny/subs-check-health>
+> - 上游项目：<https://github.com/beck-8/subs-check>
+> - 当前镜像：`ghcr.io/whsiny/subs-check-health:latest`（公开镜像，`linux/amd64`）
+> - 许可证：GPL-3.0（保留上游 `LICENSE`；第三方来源与修改说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）
+>
+> **当前修改版特点**
+> - 新增独立**健康度模块**：SQLite 节点池、定期 URLTest 采样、Bettbox 健康度评分/Cost、保护期、冷却期和删除策略
+> - 新增健康度 Web 页面 `/admin/health`，以及 `/api/health/nodes`、`/api/health/overview` 只读接口
+> - 健康度运行参数可通过 `health` 配置调整：采样间隔、并发、单轮预算、探测超时、保护期、冷却期、历史保留等
+> - 默认每 10 分钟采样一轮；保护期默认 3 天、冷却期默认 7 天、历史保留默认 7 天
+> - 支持清空健康度历史并重置保护期：`POST /api/health/clear-history`
+> - 精简健康度日志；本轮无候选节点时跳过空的正式检测流水线
+> - 使用 GitHub Actions 自动构建并推送 GHCR 镜像
+
 > **✨ 修复逻辑、简化操作、增加功能、节省内存、一键启动无需配置**
 
 > **⚠️ 注意：** 功能更新频繁，请查看最新的[配置文件](https://github.com/beck-8/subs-check/blob/master/config/config.example.yaml)以获取最新功能。  
@@ -41,10 +57,48 @@
 - **⏰ 支持 Crontab 表达式**
 - **🖥️ 多平台支持**
 
+## 🩺 健康度模块（本修改版新增）
+
+在 `config.yaml` 中启用：
+
+```yaml
+health:
+  enabled: true
+  filter_mode: both
+  min_score: 60
+  max_latency: 300
+  max_cost: 400
+  min_tests: 21
+
+  # 运行参数（省略时使用默认值）
+  sample_interval_minutes: 10
+  round_budget_seconds: 240
+  sample_concurrency: 32
+  probe_timeout_ms: 5000
+  test_url: "http://www.google.com/blank.html"
+  protection_days: 3
+  cooldown_days: 7
+  history_days: 7
+  raw_retention_hours: 24
+```
+
+健康度模块会在正式检测前独立采样节点，并将评分、历史样本、保护期和冷却状态保存在 SQLite 数据库中。它不会改变 Bettbox 评分公式、Cost 计算方式和健康度筛选阈值。
+
+启用后可以在 Web 控制台访问：
+
+- `/admin/health`：节点池情况、Cost 分布、节点明细
+- `/api/health/nodes`：节点健康度只读 API（含完整字段）
+- `/api/health/overview`：健康度页面 API（服务端隐藏节点地址）
+- `POST /api/health/clear-history`：清空历史样本并重置保护期（需要 `X-API-Key`）
+
+健康度日志默认只保留启动、迁移、异常和实际删除/清空等生命周期事件，常规节点池和 Cost 分布信息请在 Web UI 或 `health-nodes.txt` 查看。完整配置说明见 [config/config.example.yaml](./config/config.example.yaml)。
+
 ## 🛠️ 部署与使用 
 > 首次运行会在当前目录生成默认配置文件。
 
 ### 🚀 一键安装（Linux）
+
+> 注意：一键安装脚本来自上游项目，会下载上游发行版；如需使用本修改版的健康度功能，请使用 Docker 镜像或源码构建。
 
 ```bash
 # 默认安装
@@ -138,6 +192,8 @@ speed-test-url: https://custom-domain/speedtest?bytes=1073741824
 
 ### 🐳 Docker 运行
 
+> 镜像由本仓库 GitHub Actions 自动构建并推送到 `ghcr.io/whsiny/subs-check-health`，公开镜像可直接拉取，无需登录。
+>
 > **⚠️ 注意：**  
 > - 限制内存请使用 `--memory="500m"`。  
 > - 可通过环境变量 `API_KEY` 设置 Web 控制面板的 API Key。
@@ -151,7 +207,7 @@ docker run -d \
   -v ./config:/app/config \
   -v ./output:/app/output \
   --restart always \
-  ghcr.io/beck-8/subs-check:latest
+  ghcr.io/whsiny/subs-check-health:latest
 
 # 使用代理运行
 docker run -d \
@@ -163,7 +219,7 @@ docker run -d \
   -v ./config:/app/config \
   -v ./output:/app/output \
   --restart always \
-  ghcr.io/beck-8/subs-check:latest
+  ghcr.io/whsiny/subs-check-health:latest
 ```
 
 ### 📜 Docker-Compose
@@ -172,7 +228,7 @@ docker run -d \
 version: "3"
 services:
   subs-check:
-    image: ghcr.io/beck-8/subs-check:latest
+    image: ghcr.io/whsiny/subs-check-health:latest
     container_name: subs-check
     volumes:
       - ./config:/app/config
@@ -190,9 +246,7 @@ services:
 ```
 ### 📦 二进制文件运行
 
-下载 [Releases](https://github.com/beck-8/subs-check/releases) 中适合的版本，解压后直接运行即可。
-
-发行包支持 Linux、Windows 和 macOS 的 x86_64 与 arm64。内置 Node.js 24 的 macOS 发行包需要 macOS 13.5 或更高版本。
+当前修改版推荐使用上面的 GHCR 镜像，或从本仓库源码构建；上游项目的二进制发行版不包含本修改版新增的健康度功能。构建方式见下方“源码运行”。
 
 ### 🖥️ 源码运行
 
@@ -355,6 +409,14 @@ graph TD
 ``` 
 
 </details>
+
+## 📄 许可证
+
+本修改版继续按 **GNU General Public License v3.0（GPL-3.0）** 分发，仓库根目录的 `LICENSE` 保留上游原文。上游项目 [`beck-8/subs-check`](https://github.com/beck-8/subs-check) 和健康度算法来源 [`appshubcc/Bettbox`](https://github.com/appshubcc/Bettbox) 均为 GPL-3.0。
+
+- 修改版仓库：<https://github.com/whsiny/subs-check-health>
+- 第三方来源、移植范围和修改说明：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- 若对外分发二进制或容器镜像，请同时提供对应完整源码并保留本许可证与署名。
 
 ## 🙏 鸣谢
 [cmliu](https://github.com/cmliu)、[Sub-Store](https://github.com/sub-store-org/Sub-Store)、[bestruirui](https://github.com/bestruirui/BestSub)、[1password](https://1password.com/)、[ipinfo.io](https://ipinfo.io/)

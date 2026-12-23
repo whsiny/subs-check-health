@@ -5,7 +5,23 @@
 
 ---
 
-## 1. subs-check（本项目基线）
+## 0. 当前修改版说明
+
+- 修改版仓库：<https://github.com/whsiny/subs-check-health>
+- 上游项目：[`beck-8/subs-check`](https://github.com/beck-8/subs-check)
+- 基线版本：上游 `v1.6.6`
+- 许可证：**GNU General Public License v3.0**（仓库根目录 `LICENSE` 保留上游原文）
+- 修改版主要新增内容：
+  - 独立健康度模块：SQLite 节点池、周期采样、Bettbox 健康度评分与 Cost、保护期、冷却期、历史样本和删除策略；
+  - 健康度 Web 页面 `/admin/health` 及只读 API；
+  - 健康度运行参数配置化（采样间隔、并发、超时、保护期、冷却期、历史保留等）；
+  - 健康度日志精简、无候选节点时跳过空的正式检测流水线；
+  - 清空健康度历史并重置保护期的接口；
+  - GitHub Actions 构建 GHCR 容器镜像。
+
+---
+
+## 1. subs-check（本项目上游基线）
 
 - 项目地址：<https://github.com/beck-8/subs-check>
 - 许可证：**GNU General Public License v3.0**（见仓库根目录 `LICENSE`）
