@@ -207,6 +207,46 @@ func TestSetPolicyControlsProtection(t *testing.T) {
 	}
 }
 
+func TestFirstDelaySamplesUseSeparateSeries(t *testing.T) {
+	store := newTestStore(t)
+	base := alignedBase()
+	node := testNode("first-delay-node", "first-delay.example.com", 443)
+	if _, _, _, err := store.Discover([]map[string]any{node}, base); err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	fingerprint := mustFingerprint(t, node)
+	samples := []PendingSample{
+		{Fingerprint: fingerprint, Sec: base, Delay: 100},
+		{Fingerprint: fingerprint, Sec: base, Delay: 400, FirstDelay: true},
+		{Fingerprint: fingerprint, Sec: base + 10, Delay: 100},
+		{Fingerprint: fingerprint, Sec: base + 10, Delay: 400, FirstDelay: true},
+		{Fingerprint: fingerprint, Sec: base + 20, Delay: 100},
+		{Fingerprint: fingerprint, Sec: base + 20, Delay: 400, FirstDelay: true},
+	}
+	if err := store.AppendSamples(samples, base+20); err != nil {
+		t.Fatalf("AppendSamples: %v", err)
+	}
+	unified, err := store.LoadAllBuckets(base + 20)
+	if err != nil {
+		t.Fatalf("LoadAllBuckets: %v", err)
+	}
+	first, err := store.LoadAllFirstBuckets(base + 20)
+	if err != nil {
+		t.Fatalf("LoadAllFirstBuckets: %v", err)
+	}
+	stats := ComputeStatsWithFirst(unified[fingerprint], first[fingerprint])
+	if stats.Median != 100 || stats.First != 400 {
+		t.Fatalf("series stats = %+v, want Median 100 and First 400", stats)
+	}
+	rawFirst, err := store.LoadFirstRawSamples(fingerprint, base+20)
+	if err != nil || len(rawFirst) != 3 {
+		t.Fatalf("first raw samples = %d, %v", len(rawFirst), err)
+	}
+	if rawUnified, err := store.LoadRawSamples(fingerprint, base+20); err != nil || len(rawUnified) != 3 {
+		t.Fatalf("unified raw samples = %d, %v", len(rawUnified), err)
+	}
+}
+
 func TestAppendSamplesBuildsHoursAndDeduplicates(t *testing.T) {
 	store := newTestStore(t)
 	base := alignedBase()
@@ -233,7 +273,7 @@ func TestAppendSamplesBuildsHoursAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected exactly one hour bucket, got %d", len(buckets[fingerprint]))
 	}
 	got := buckets[fingerprint][0]
-	want := HourBucket{Hour: hourOf(base), Total: 3, OK: 2, Spikes: 0, Median: 100, P90: 200}
+	want := HourBucket{Hour: hourOf(base), Total: 3, OK: 2, Spikes: 0, Median: 100, P90: 200, Min: 100, Max: 200}
 	if got != want {
 		t.Fatalf("bucket = %+v, want %+v", got, want)
 	}
@@ -758,8 +798,8 @@ func TestOpenStoreMigratesAndReopens(t *testing.T) {
 	if err := reopened.db.QueryRow(`SELECT value FROM schema_meta WHERE key = 'version'`).Scan(&version); err != nil {
 		t.Fatalf("reading schema version: %v", err)
 	}
-	if version != "1" {
-		t.Fatalf("schema version = %q, want \"1\"", version)
+	if version != "2" {
+		t.Fatalf("schema version = %q, want \"2\"", version)
 	}
 	entries, err := reopened.LoadPool()
 	if err != nil {

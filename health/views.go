@@ -31,6 +31,8 @@ type NodeView struct {
 	Port         string  `json:"port"`
 	Score        int     `json:"score"`        // -1 = 7 天内有效样本不足 3 次
 	MedianMs     int     `json:"median_ms"`    // 0 = 没有成功样本
+	MinMs        int     `json:"min_ms"`       // 0 = 没有成功样本
+	MaxMs        int     `json:"max_ms"`       // 0 = 没有成功样本
 	Availability float64 `json:"availability"` // 0-1
 	Tests        int     `json:"tests"`        // 7 天窗口内的探测次数
 	Cost         float64 `json:"cost"`         // Bettbox Cost；-1 = 无有效评分/无成功样本
@@ -292,10 +294,15 @@ func (m *Manager) allViews(at int64) ([]NodeView, error) {
 	if err != nil {
 		return nil, err
 	}
+	firstBuckets, err := m.store.LoadAllFirstBuckets(at)
+	if err != nil {
+		return nil, err
+	}
 
 	views := make([]NodeView, 0, len(entries))
 	for _, entry := range entries {
-		stats := ComputeStats(buckets[entry.Node.Fingerprint], at)
+		unifiedBuckets := buckets[entry.Node.Fingerprint]
+		stats := ComputeStatsWithFirst(unifiedBuckets, firstBuckets[entry.Node.Fingerprint])
 		cost := Cost(stats)
 		if math.IsInf(cost, 1) || math.IsNaN(cost) {
 			cost = -1
@@ -308,6 +315,18 @@ func (m *Manager) allViews(at int64) ([]NodeView, error) {
 			// re-deriving "excluded" from the protection window.
 			token = decisionToken(DecisionDelete)
 		}
+		minMs, maxMs := 0, 0
+		for _, bucket := range unifiedBuckets {
+			if bucket.OK == 0 || bucket.Min <= 0 {
+				continue
+			}
+			if minMs == 0 || bucket.Min < minMs {
+				minMs = bucket.Min
+			}
+			if bucket.Max > maxMs {
+				maxMs = bucket.Max
+			}
+		}
 		views = append(views, NodeView{
 			Name:         entry.Node.Name,
 			Protocol:     entry.Node.Protocol,
@@ -315,6 +334,8 @@ func (m *Manager) allViews(at int64) ([]NodeView, error) {
 			Port:         entry.Node.Port,
 			Score:        stats.Score,
 			MedianMs:     stats.Median,
+			MinMs:        minMs,
+			MaxMs:        maxMs,
 			Availability: stats.Availability,
 			Tests:        stats.Tests,
 			Cost:         cost,

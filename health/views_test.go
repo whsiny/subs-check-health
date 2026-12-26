@@ -131,15 +131,23 @@ func TestSummarizeCostBands(t *testing.T) {
 	}
 }
 
-// TestOverviewResponseHidesAddresses checks the health page payload: it carries
-// the public metrics and node names but never the node server or port.
-func TestOverviewResponseHidesAddresses(t *testing.T) {
+// TestOverviewResponseShowsServerWithoutPort checks the health page payload:
+// the server is shown for identification, while port remains hidden.
+func TestOverviewResponseShowsServerWithoutPort(t *testing.T) {
 	store := newTestStore(t)
 	base := alignedBase()
 	(&testClock{at: base}).install(t)
 	node := testNode("overview-node", "secret.example.com", 443)
 	if _, _, _, err := store.Discover([]map[string]any{node}, base); err != nil {
 		t.Fatalf("Discover: %v", err)
+	}
+	fingerprint := mustFingerprint(t, node)
+	if err := store.AppendSamples([]PendingSample{
+		{Fingerprint: fingerprint, Sec: base, Delay: 80},
+		{Fingerprint: fingerprint, Sec: base + 10, Delay: 120},
+		{Fingerprint: fingerprint, Sec: base + 20, Delay: 100},
+	}, base+20); err != nil {
+		t.Fatalf("AppendSamples: %v", err)
 	}
 	manager := &Manager{
 		store:  store,
@@ -156,12 +164,18 @@ func TestOverviewResponseHidesAddresses(t *testing.T) {
 	if resp.Pool.Nodes != 1 || resp.Pool.NewNodes != 1 {
 		t.Fatalf("pool summary = %+v, want 1 node and 1 new node", resp.Pool)
 	}
+	if resp.Nodes[0].Server != "secret.example.com" {
+		t.Fatalf("server = %q, want secret.example.com", resp.Nodes[0].Server)
+	}
+	if resp.Nodes[0].MinMs != 80 || resp.Nodes[0].MaxMs != 120 {
+		t.Fatalf("delay range = %d..%d, want 80..120", resp.Nodes[0].MinMs, resp.Nodes[0].MaxMs)
+	}
 	raw, err := json.Marshal(resp)
 	if err != nil {
 		t.Fatalf("marshal overview: %v", err)
 	}
-	if strings.Contains(string(raw), "secret.example.com") || strings.Contains(string(raw), `"server"`) || strings.Contains(string(raw), `"port"`) {
-		t.Fatalf("overview leaked node address fields: %s", raw)
+	if !strings.Contains(string(raw), `"server":"secret.example.com"`) || strings.Contains(string(raw), `"port"`) {
+		t.Fatalf("overview server/port fields are wrong: %s", raw)
 	}
 }
 

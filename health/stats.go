@@ -32,8 +32,8 @@ func (s *Store) SaveStats(records []StatsRecord, at int64) error {
 	defer tx.Rollback()
 
 	statement, err := tx.Prepare(`INSERT INTO health_stats
-		(fingerprint, computed_at, samples, tests, availability, median_ms, swing_ms, spike_rate, score, cost, filter_pass, marked_delete)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(fingerprint, computed_at, samples, tests, availability, median_ms, swing_ms, spike_rate, score, first_ms, cost, filter_pass, marked_delete)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(fingerprint) DO UPDATE SET
 			computed_at = excluded.computed_at,
 			samples = excluded.samples,
@@ -43,6 +43,7 @@ func (s *Store) SaveStats(records []StatsRecord, at int64) error {
 			swing_ms = excluded.swing_ms,
 			spike_rate = excluded.spike_rate,
 			score = excluded.score,
+			first_ms = excluded.first_ms,
 			cost = excluded.cost,
 			filter_pass = excluded.filter_pass,
 			marked_delete = excluded.marked_delete`)
@@ -60,7 +61,7 @@ func (s *Store) SaveStats(records []StatsRecord, at int64) error {
 			record.Fingerprint, at,
 			record.Stats.Samples, record.Stats.Tests, record.Stats.Availability,
 			record.Stats.Median, record.Stats.Swing, record.Stats.SpikeRate,
-			record.Stats.Score, cost,
+			record.Stats.Score, record.Stats.First, cost,
 			boolToInt(record.FilterPass), boolToInt(record.MarkedDelete),
 		); err != nil {
 			return fmt.Errorf("写入统计失败: %w", err)

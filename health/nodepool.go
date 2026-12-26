@@ -194,7 +194,7 @@ func (s *Store) loadPool(includePending bool) ([]PoolEntry, error) {
 		       p.first_seen_at, p.last_seen_at, p.protection_until,
 		       p.pending_delete, p.pending_reason, p.pending_since,
 		       s.computed_at, s.samples, s.tests, s.availability, s.median_ms,
-		       s.swing_ms, s.spike_rate, s.score, s.cost
+		       s.swing_ms, s.spike_rate, s.score, s.first_ms, s.cost
 		FROM node_pool p
 		LEFT JOIN health_stats s ON s.fingerprint = p.fingerprint`
 	if !includePending {
@@ -216,13 +216,14 @@ func (s *Store) loadPool(includePending bool) ([]PoolEntry, error) {
 			samples, tests          sql.NullInt64
 			availability, spikeRate sql.NullFloat64
 			median, swing, score    sql.NullInt64
+			first                   sql.NullInt64
 			cost                    sql.NullFloat64
 		)
 		if err := rows.Scan(
 			&entry.Node.Fingerprint, &configJSON, &entry.Node.Name, &entry.Node.Protocol,
 			&entry.Node.Server, &entry.Node.Port, &entry.Node.FirstSeenAt, &entry.Node.LastSeenAt,
 			&entry.Node.ProtectionUntil, &pendingDelete, &entry.Node.PendingReason, &entry.Node.PendingSince,
-			&computedAt, &samples, &tests, &availability, &median, &swing, &spikeRate, &score, &cost,
+			&computedAt, &samples, &tests, &availability, &median, &swing, &spikeRate, &score, &first, &cost,
 		); err != nil {
 			return nil, fmt.Errorf("解析节点池行失败: %w", err)
 		}
@@ -243,6 +244,7 @@ func (s *Store) loadPool(includePending bool) ([]PoolEntry, error) {
 				Swing:        int(swing.Int64),
 				SpikeRate:    spikeRate.Float64,
 				Score:        int(score.Int64),
+				First:        int(first.Int64),
 			}
 		} else {
 			// No stats row yet: -1 keeps "unknown" distinct from "0".
@@ -455,6 +457,8 @@ func (s *Store) ClearHistory(at int64) error {
 	for _, statement := range []string{
 		`DELETE FROM health_samples`,
 		`DELETE FROM health_hours`,
+		`DELETE FROM health_first_samples`,
+		`DELETE FROM health_first_hours`,
 		`DELETE FROM health_stats`,
 	} {
 		if _, err := tx.Exec(statement); err != nil {
@@ -470,6 +474,6 @@ func (s *Store) ClearHistory(at int64) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交清空历史事务失败: %w", err)
 	}
-	s.states = make(map[string]nodeSampleState)
+	s.states = make(map[sampleClass]nodeSampleState)
 	return nil
 }

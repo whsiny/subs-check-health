@@ -130,6 +130,7 @@
         .pool-summary-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
         .pool-summary-item b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
         .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+        .dot.pass { background: var(--success); }
         .dot.protected { background: var(--warning); }
         .dot.cooling { background: #8993a6; }
         .dot.pending { background: var(--danger); }
@@ -160,7 +161,7 @@
         .health-table td:last-child { padding-right: 16px; }
         .health-table tbody tr:hover { background: var(--surface-2); }
         .health-table tbody tr:last-child td { border-bottom: 0; }
-        .health-table .name { color: var(--text); font-weight: 500; }
+        .health-table .server { color: var(--text); font-weight: 500; }
         .health-table .cost { color: var(--text); font-weight: 600; }
         .health-table .muted { color: var(--text-3); }
         .sort-btn {
@@ -339,23 +340,26 @@
             <section class="panel">
                 <div class="panel-header">
                     <h2 class="panel-title"><i class="bi bi-table"></i>节点明细</h2>
-                    <span class="example-tag"><i class="bi bi-shield-lock"></i>&nbsp;Server:Port 已隐藏</span>
+                    <span class="example-tag">按服务器展示</span>
                 </div>
                 <div class="pool-summary">
                     <span class="pool-summary-title">节点池情况</span>
-                    <span class="pool-summary-item"><span class="dot protected"></span>保护期 <b id="summaryProtected">—</b></span>
-                    <span class="pool-summary-item"><span class="dot cooling"></span>冷却 <b id="summaryCooling">—</b></span>
+                    <span class="pool-summary-item"><span class="dot pass"></span>通过筛选 <b id="summaryPass">—</b></span>
+                    <span class="pool-summary-item"><span class="dot protected"></span>保护期内 <b id="summaryProtected">—</b></span>
+                    <span class="pool-summary-item"><span class="dot excluded"></span>未通过筛选 <b id="summaryExcluded">—</b></span>
                     <span class="pool-summary-item"><span class="dot pending"></span>待删除 <b id="summaryPending">—</b></span>
-                    <span class="pool-summary-item"><span class="dot excluded"></span>排除 <b id="summaryExcluded">—</b></span>
+                    <span class="pool-summary-item"><span class="dot cooling"></span>冷却 <b id="summaryCooling">—</b></span>
                 </div>
                 <div class="table-wrap">
                     <table class="health-table">
                         <thead>
                             <tr>
-                                <th><button class="sort-btn" type="button" data-key="name" data-type="text">name<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="server" data-type="text">服务器<i class="bi bi-arrow-down-up"></i></button></th>
                                 <th><button class="sort-btn active" type="button" data-key="cost" data-type="number">Cost<i class="bi bi-arrow-up-short"></i></button></th>
                                 <th><button class="sort-btn" type="button" data-key="score" data-type="number">Score<i class="bi bi-arrow-down-up"></i></button></th>
                                 <th><button class="sort-btn" type="button" data-key="median" data-type="number">Median<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="min" data-type="number">Min<i class="bi bi-arrow-down-up"></i></button></th>
+                                <th><button class="sort-btn" type="button" data-key="max" data-type="number">Max<i class="bi bi-arrow-down-up"></i></button></th>
                                 <th><button class="sort-btn" type="button" data-key="tests" data-type="number">Tests<i class="bi bi-arrow-down-up"></i></button></th>
                                 <th><button class="sort-btn" type="button" data-key="avail" data-type="number">Avail<i class="bi bi-arrow-down-up"></i></button></th>
                                 <th><button class="sort-btn" type="button" data-key="status" data-type="number">状态<i class="bi bi-arrow-down-up"></i></button></th>
@@ -386,6 +390,7 @@
                 metricNewNodes: document.getElementById('metricNewNodes'),
                 metricCandidates: document.getElementById('metricCandidates'),
                 metricFailed: document.getElementById('metricFailed'),
+                summaryPass: document.getElementById('summaryPass'),
                 summaryProtected: document.getElementById('summaryProtected'),
                 summaryCooling: document.getElementById('summaryCooling'),
                 summaryPending: document.getElementById('summaryPending'),
@@ -441,6 +446,11 @@
                 return score === null || score === undefined || score < 0 ? 'n/a' : String(score);
             }
 
+            function formatDelay(value) {
+                const n = Number(value || 0);
+                return n > 0 ? n + 'ms' : 'n/a';
+            }
+
             function showMessage(title, detail) {
                 dom.healthContent.style.display = 'none';
                 dom.healthMessage.style.display = 'flex';
@@ -481,6 +491,7 @@
                 dom.metricNewNodes.textContent = pool.new_nodes ?? 0;
                 dom.metricCandidates.textContent = pool.candidates ?? 0;
                 dom.metricFailed.textContent = sampling.failed ?? 0;
+                dom.summaryPass.textContent = pool.candidates ?? 0;
                 dom.summaryProtected.textContent = pool.protected ?? 0;
                 dom.summaryCooling.textContent = pool.cooling ?? 0;
                 dom.summaryPending.textContent = pool.pending_delete ?? 0;
@@ -491,10 +502,12 @@
 
             function rowValue(row, key) {
                 switch (key) {
-                    case 'name': return row.name;
+                    case 'server': return row.server;
                     case 'cost': return row.cost >= 0 && Number.isFinite(Number(row.cost)) ? Number(row.cost) : null;
                     case 'score': return row.score >= 0 ? Number(row.score) : null;
                     case 'median': return Number(row.median_ms || 0);
+                    case 'min': return Number(row.min_ms || 0) > 0 ? Number(row.min_ms) : null;
+                    case 'max': return Number(row.max_ms || 0) > 0 ? Number(row.max_ms) : null;
                     case 'tests': return Number(row.tests || 0);
                     case 'avail': return Number(row.availability || 0);
                     case 'status': return STATUS_RANK[row.status] ?? 99;
@@ -509,10 +522,10 @@
                 if (av === null && bv !== null) return 1;
                 if (bv === null && av !== null) return -1;
                 if (av === null && bv === null) {
-                    return String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+                    return String(a.server || '').localeCompare(String(b.server || ''), 'zh-Hans-CN');
                 }
                 let cmp;
-                if (key === 'name') {
+                if (key === 'server') {
                     cmp = String(av).localeCompare(String(bv), 'zh-Hans-CN');
                 } else {
                     cmp = av - bv;
@@ -522,7 +535,7 @@
                         || Number(b.score || 0) - Number(a.score || 0);
                 }
                 if (cmp === 0) {
-                    cmp = String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+                    cmp = String(a.server || '').localeCompare(String(b.server || ''), 'zh-Hans-CN');
                 }
                 return cmp * state.sortDir;
             }
@@ -551,10 +564,12 @@
                 const score = formatScore(row.score);
                 const availability = (Number(row.availability || 0) * 100).toFixed(1) + '%';
                 return '<tr>' +
-                    '<td class="name">' + escapeHtml(row.name) + '</td>' +
+                    '<td class="server">' + escapeHtml(row.server || '') + '</td>' +
                     '<td class="cost' + (cost === 'n/a' ? ' muted' : '') + '">' + escapeHtml(cost) + '</td>' +
                     '<td' + (score === 'n/a' ? ' class="muted"' : '') + '>' + escapeHtml(score) + '</td>' +
                     '<td>' + escapeHtml(row.median_ms ?? 0) + 'ms</td>' +
+                    '<td' + (Number(row.min_ms || 0) > 0 ? '' : ' class="muted"') + '>' + escapeHtml(formatDelay(row.min_ms)) + '</td>' +
+                    '<td' + (Number(row.max_ms || 0) > 0 ? '' : ' class="muted"') + '>' + escapeHtml(formatDelay(row.max_ms)) + '</td>' +
                     '<td>' + escapeHtml(row.tests ?? 0) + '</td>' +
                     '<td>' + escapeHtml(availability) + '</td>' +
                     '<td><span class="status-tag ' + status.cls + '">' + escapeHtml(row.status_text || status.text) + '</span></td>' +
@@ -598,7 +613,7 @@
                 const pageRows = rows.slice(start, start + state.pageSize);
                 dom.healthRows.innerHTML = pageRows.length
                     ? pageRows.map(rowHtml).join('')
-                    : '<tr><td colspan="7" class="health-rows-empty">暂无节点</td></tr>';
+                    : '<tr><td colspan="9" class="health-rows-empty">暂无节点</td></tr>';
                 updateSortState();
                 renderPager();
             }

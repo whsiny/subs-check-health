@@ -71,6 +71,15 @@ func (q *Queue) MarkGrace() {
 // Enqueue records one probe result. The timestamp is taken here, under the lock,
 // so Sec is non-decreasing across the queue exactly as in Bettbox.
 func (q *Queue) Enqueue(fingerprint string, delay int) {
+	q.enqueue(fingerprint, delay, false)
+}
+
+// EnqueueFirstDelay records Bettbox's non-unified first-connection sample.
+func (q *Queue) EnqueueFirstDelay(fingerprint string, delay int) {
+	q.enqueue(fingerprint, delay, true)
+}
+
+func (q *Queue) enqueue(fingerprint string, delay int, firstDelay bool) {
 	at := now()
 
 	q.mu.Lock()
@@ -88,7 +97,12 @@ func (q *Queue) Enqueue(fingerprint string, delay int) {
 		slog.Warn("健康度待写入队列已满，丢弃样本", "limit", PendingLimit)
 		return
 	}
-	q.pending = append(q.pending, PendingSample{Fingerprint: fingerprint, Sec: at, Delay: delay})
+	q.pending = append(q.pending, PendingSample{
+		Fingerprint: fingerprint,
+		Sec:         at,
+		Delay:       delay,
+		FirstDelay:  firstDelay,
+	})
 	count := len(q.pending)
 	if q.timer == nil {
 		q.timer = time.AfterFunc(FlushInterval, func() { q.Flush(false) })

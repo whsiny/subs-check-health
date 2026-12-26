@@ -10,7 +10,7 @@ import (
 )
 
 // This file holds a deliberately independent transcription of Bettbox
-// 1.20.5-pre2's delay pipeline, used as the reference for a differential test.
+// 1.20.6's delay pipeline, used as the reference for a differential test.
 //
 // The transcription follows core/delay_store.go step by step — the same
 // compaction, the same "buckets plus a raw tail" layout, the same clamps from
@@ -204,19 +204,29 @@ func refShrinkScore(score float64, tests int) int {
 	return int(math.Round((score*float64(tests) + shrinkPrior*shrinkTests) / float64(tests+shrinkTests)))
 }
 
-func refComputeStats(buckets []refBucket, now int64) Stats {
+func refComputeStats(buckets []refBucket) Stats {
 	stats := Stats{Swing: -1, SpikeRate: -1, Score: -1}
 	if len(buckets) == 0 {
 		return stats
 	}
 	weights := make([]float64, len(buckets))
+	newest := buckets[len(buckets)-1].hour
+	active := 0
+	for i := len(buckets) - 1; i >= 0; i-- {
+		hour := buckets[i].hour
+		if i < len(buckets)-1 && hour != buckets[i+1].hour {
+			active++
+		}
+		age := float64(active) + float64(newest-hour-int64(active))*idleAgeRatio
+		weights[i] = math.Pow(0.5, age*hourSpan/halfLife)
+	}
 	points := make([]weightedSample, 0, 2*len(buckets))
 	var okWeight, totalWeight float64
+	alive := 0
 	for i, bucket := range buckets {
-		age := math.Max(0, float64(now-bucket.start()-hourSpan/2))
-		w := math.Pow(0.5, age/halfLife)
-		weights[i] = w
+		w := weights[i]
 		stats.Tests += bucket.total
+		alive += bucket.ok
 		okWeight += w * float64(bucket.ok)
 		totalWeight += w * float64(bucket.total)
 		if ok := bucket.ok; ok > 0 {
@@ -265,8 +275,8 @@ func refComputeStats(buckets []refBucket, now int64) Stats {
 	}
 	stats.SpikeRate = spikeWeight / aliveWeight
 	median := float64(stats.Median)
-	penalty := clampUnit(float64(stats.Swing)/math.Max(median, swingFloor)) +
-		clampUnit(stats.SpikeRate/spikeScale)
+	penalty := (clampUnit(float64(stats.Swing)/math.Max(median, swingFloor)) +
+		clampUnit(stats.SpikeRate/spikeScale)) * math.Min(1, float64(alive)/confidentTests)
 	stats.Score = refShrinkScore(100*math.Pow(stats.Availability, availabilityPower)*(1-penaltyWeight*penalty), stats.Tests)
 	return stats
 }
@@ -315,8 +325,8 @@ func TestScoreMatchesBettboxReference(t *testing.T) {
 			accepted = append(accepted, fresh...)
 		}
 
-		want := refComputeStats(refSummarizeSeries(refBuckets, refRaws, now), now)
-		got := ComputeStats(BucketsFromSamples(accepted, now), now)
+		want := refComputeStats(refSummarizeSeries(refBuckets, refRaws, now))
+		got := ComputeStats(BucketsFromSamples(accepted, now))
 
 		if got != want {
 			t.Fatalf("seed %d: scoring diverged from Bettbox reference\n got %+v\nwant %+v\naccepted=%d batches=%d now=%d",

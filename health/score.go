@@ -8,7 +8,7 @@ import (
 )
 
 // This file is a faithful port of the delay-scoring algorithm in
-// Bettbox 1.20.5-pre2 (core/delay_store.go):
+// Bettbox 1.20.6 (core/delay_store.go):
 //
 //	https://github.com/appshubcc/Bettbox
 //
@@ -16,9 +16,9 @@ import (
 // licence as subs-check, so the port is licence-compatible. See
 // THIRD_PARTY_NOTICES.md at the repository root for the full attribution.
 //
-// Every constant, clamp and formula below is copied deliberately: the plan fixes
-// the algorithm parameters, so the values are compile-time constants rather than
-// configuration.
+// Every constant, clamp and formula below is copied deliberately. History
+// retention is configurable through history_days; the scoring/ranking
+// parameters remain compile-time constants.
 //
 // The only structural difference is the storage layer. Bettbox keeps a packed
 // run of "hourly buckets" plus a tail of not-yet-summarised "raw" samples in
@@ -82,6 +82,16 @@ const (
 	penaltyWeight = 0.2
 	// availabilityPower mirrors delayAvailabilityPower.
 	availabilityPower = 2
+	// idleAgeRatio mirrors delayIdleAgeRatio: idle hours count as 10% of an
+	// active hour when computing the age of a bucket.
+	idleAgeRatio = 0.1
+	// confidentTests mirrors delayConfidentTests: below this many successful
+	// tests, the swing/spike penalty is scaled down by alive/confidentTests.
+	confidentTests = 20
+	// firstAllowance and firstRatio mirror delayFirstAllowance/delayFirstRatio.
+	// The first-connection latency tolerance is (First - allowance) / ratio.
+	firstAllowance = 100
+	firstRatio     = 3
 
 	// Clamps copied from Bettbox's packed bucket encoding (newDelayBucket).
 	// They are part of the observed algorithm because scoring reads values back
@@ -118,6 +128,9 @@ type HourBucket struct {
 	// Median and P90 summarise the successful probes of the hour.
 	Median int
 	P90    int
+	// Min and Max are the smallest/largest successful probe delays in the hour.
+	Min int
+	Max int
 }
 
 // Stats is the health summary of one node. It mirrors Bettbox's delayStats.
@@ -132,6 +145,9 @@ type Stats struct {
 	Swing        int     `json:"swing"`
 	SpikeRate    float64 `json:"spike_rate"`
 	Score        int     `json:"score"`
+	// First is the median of the non-unified first-connection samples, used by
+	// the 1.20.6 Cost/ranking tolerance.
+	First int `json:"-"`
 }
 
 // Valid reports whether the stats carry a usable score.
@@ -173,11 +189,14 @@ func summarizeHour(hour int64, samples []Sample) HourBucket {
 		}
 	}
 	median, p90, spikes := 0, 0, 0
+	minDelay, maxDelay := 0, 0
 	if n := len(delays); n > 0 {
 		slices.Sort(delays)
 		// Bettbox takes the lower median of the ascending run.
 		median = delays[(n-1)/2]
 		p90 = delays[n-topCount(n)]
+		minDelay = delays[0]
+		maxDelay = delays[n-1]
 	}
 	if len(delays) >= minScoreTests {
 		limit := spikeLimit(median)
@@ -196,6 +215,8 @@ func summarizeHour(hour int64, samples []Sample) HourBucket {
 		Spikes: clampInt(spikes, 0, ok),
 		Median: clampInt(median, 0, maxBucketMs),
 		P90:    clampInt(p90, 0, maxBucketMs),
+		Min:    clampInt(minDelay, 0, maxBucketMs),
+		Max:    clampInt(maxDelay, 0, maxBucketMs),
 	}
 }
 
@@ -294,7 +315,7 @@ func BucketsFromSamples(samples []Sample, now int64) []HourBucket {
 // ComputeNodeStats is the entry point used by the rest of the module: it derives
 // the final Stats of a node from its stored samples.
 func ComputeNodeStats(samples []Sample, now int64) Stats {
-	return ComputeStats(BucketsFromSamples(samples, now), now)
+	return ComputeStats(BucketsFromSamples(samples, now))
 }
 
 type weightedSample struct {
@@ -317,27 +338,36 @@ func weightedQuantile(sorted []weightedSample, total, q float64) int {
 
 func clampUnit(value float64) float64 { return math.Max(0, math.Min(1, value)) }
 
-// ComputeStats mirrors Bettbox's computeDelayStats.
+// ComputeStats mirrors Bettbox 1.20.6's computeDelayStats.
 //
-// Note the two deliberate details the plan calls out:
-//   - the two penalty terms are clamped individually and then added, so Penalty
-//     can reach 2 and is never clamped as a whole;
-//   - an all-failure node is not automatically Score 0: with no successful
-//     sample the score is shrinkScore(0, tests), which only reaches 0 after
-//     hundreds of tests. The Median==0 rule is what removes dead nodes.
-func ComputeStats(buckets []HourBucket, now int64) Stats {
+// The weight of a bucket is based on the number of active hourly buckets
+// between it and the newest bucket; idle hours contribute only 10% of an
+// active hour. The swing/spike penalty is also scaled down while the node has
+// fewer than confidentTests successful samples.
+func ComputeStats(buckets []HourBucket) Stats {
 	stats := Stats{Swing: -1, SpikeRate: -1, Score: -1}
 	if len(buckets) == 0 {
 		return stats
 	}
 	weights := make([]float64, len(buckets))
+	newest := buckets[len(buckets)-1].Hour
+	active := 0
+	for i := len(buckets) - 1; i >= 0; i-- {
+		hour := buckets[i].Hour
+		if i < len(buckets)-1 && hour != buckets[i+1].Hour {
+			active++
+		}
+		age := float64(active) + float64(newest-hour-int64(active))*idleAgeRatio
+		weights[i] = math.Pow(0.5, age*hourSpan/halfLife)
+	}
+
 	points := make([]weightedSample, 0, 2*len(buckets))
 	var okWeight, totalWeight float64
+	alive := 0
 	for i, bucket := range buckets {
-		age := math.Max(0, float64(now-hourStart(bucket.Hour)-hourSpan/2))
-		w := math.Pow(0.5, age/halfLife)
-		weights[i] = w
+		w := weights[i]
 		stats.Tests += bucket.Total
+		alive += bucket.OK
 		okWeight += w * float64(bucket.OK)
 		totalWeight += w * float64(bucket.Total)
 		if ok := bucket.OK; ok > 0 {
@@ -386,12 +416,23 @@ func ComputeStats(buckets []HourBucket, now int64) Stats {
 	}
 	stats.SpikeRate = spikeWeight / aliveWeight
 	median := float64(stats.Median)
-	penalty := clampUnit(float64(stats.Swing)/math.Max(median, swingFloor)) +
-		clampUnit(stats.SpikeRate/spikeScale)
+	penalty := (clampUnit(float64(stats.Swing)/math.Max(median, swingFloor)) +
+		clampUnit(stats.SpikeRate/spikeScale)) * math.Min(1, float64(alive)/confidentTests)
 	stats.Score = shrinkScore(
 		100*math.Pow(stats.Availability, availabilityPower)*(1-penaltyWeight*penalty),
 		stats.Tests,
 	)
+	return stats
+}
+
+// ComputeStatsWithFirst mirrors Bettbox 1.20.6's seriesDelayStats: scoring uses
+// the unified series, while the non-unified first-connection series only feeds
+// the First tolerance used by Cost/ranking.
+func ComputeStatsWithFirst(buckets, first []HourBucket) Stats {
+	stats := ComputeStats(buckets)
+	if firstStats := ComputeStats(first); firstStats.Tests >= minScoreTests {
+		stats.First = firstStats.Median
+	}
 	return stats
 }
 
@@ -409,7 +450,8 @@ func Cost(stats Stats) float64 {
 		return math.Inf(1)
 	}
 	score := float64(stats.Score) / 100
-	return (float64(stats.Median) + rankOffset) / (score * score)
+	latency := max(float64(stats.Median), float64(stats.First-firstAllowance)/firstRatio)
+	return (latency + rankOffset) / (score * score)
 }
 
 // PendingSample is a queued probe result together with the node that produced
@@ -422,6 +464,8 @@ type PendingSample struct {
 	Sec int64
 	// Delay is the measured delay in ms, 0 when the probe failed.
 	Delay int
+	// FirstDelay marks a non-unified first-connection sample (Bettbox 1.20.6).
+	FirstDelay bool
 }
 
 // FilterOutages drops outage clusters from a time-ordered batch, mirroring
@@ -472,7 +516,7 @@ type AlgorithmParameter struct {
 // configurable anywhere.
 func FixedParameters() []AlgorithmParameter {
 	return []AlgorithmParameter{
-		{"历史数据保留", "7天"},
+		{"历史数据保留", "默认7天（history_days 可配置）"},
 		{"时间半衰期", "12小时"},
 		{"去重窗口", "60秒"},
 		{"快速去重窗口", "5秒"},
@@ -482,6 +526,10 @@ func FixedParameters() []AlgorithmParameter {
 		{"SwingFloor", "150ms"},
 		{"SpikeScale", "0.2"},
 		{"RankOffset", "100ms"},
+		{"首次延迟容差", "100ms"},
+		{"首次延迟容差比例", "3"},
+		{"空闲时段权重", "0.1"},
+		{"置信度测试数", "20"},
 		{"PenaltyWeight", "0.2"},
 		{"AvailabilityPower", "2"},
 		{"异常聚集时间窗口", "10秒"},

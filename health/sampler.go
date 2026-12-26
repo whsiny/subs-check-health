@@ -56,9 +56,11 @@ const (
 
 // ProbeResult is the outcome of a single probe.
 type ProbeResult struct {
-	Kind  ProbeKind
-	Delay uint16
-	Err   error
+	Kind       ProbeKind
+	Delay      uint16
+	FirstDelay uint16
+	HasFirst   bool
+	Err        error
 }
 
 // Probe runs one mihomo URLTest through the node's original configuration.
@@ -89,6 +91,7 @@ func Probe(ctx context.Context, config map[string]any, url string, timeout time.
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	started := time.Now()
 	delay, err := proxy.URLTest(probeCtx, url, nil)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -96,7 +99,16 @@ func Probe(ctx context.Context, config map[string]any, url string, timeout time.
 		}
 		return ProbeResult{Kind: ProbeFailed, Err: err}
 	}
-	return ProbeResult{Kind: ProbeOK, Delay: delay}
+	result := ProbeResult{Kind: ProbeOK, Delay: delay}
+	// Bettbox 1.20.6 records the first-connection latency as a non-unified
+	// sample: elapsed time minus the unified (second request) delay. Only a
+	// first request slower than the unified delay is useful as a tolerance input.
+	first := time.Since(started).Milliseconds() - int64(delay)
+	if adapter.UnifiedDelay.Load() && first > int64(delay) {
+		result.FirstDelay = uint16(min(first, int64(0x7fff)))
+		result.HasFirst = true
+	}
+	return result
 }
 
 // classifyAfterRound maps a finished probe to the result that may actually be
@@ -226,6 +238,9 @@ func (s *Sampler) Sample(ctx context.Context, entries []PoolEntry, queue *Queue)
 				switch result.Kind {
 				case ProbeOK:
 					queue.Enqueue(entry.Node.Fingerprint, int(result.Delay))
+					if result.HasFirst {
+						queue.EnqueueFirstDelay(entry.Node.Fingerprint, int(result.FirstDelay))
+					}
 				case ProbeFailed:
 					queue.Enqueue(entry.Node.Fingerprint, 0)
 				}

@@ -66,7 +66,7 @@ func TestRouter_HealthPage(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	for _, want := range []string{"健康度", "/admin/health", "Server:Port 已隐藏", "/api/health/overview"} {
+	for _, want := range []string{"健康度", "/admin/health", "按服务器展示", "/api/health/overview"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("health page missing %q", want)
 		}

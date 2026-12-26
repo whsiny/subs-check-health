@@ -17,7 +17,14 @@ import (
 // also stores compacted buckets plus a short tail of raw samples.
 const RawSampleRetention = 24 * 60 * 60
 
-// nodeSampleState is the running de-duplication state of one node.
+// sampleClass separates unified samples from Bettbox 1.20.6's non-unified
+// first-connection samples. Each class has its own de-duplication state.
+type sampleClass struct {
+	fingerprint string
+	firstDelay  bool
+}
+
+// nodeSampleState is the running de-duplication state of one sample class.
 type nodeSampleState struct {
 	// lastSec is the timestamp of the most recently accepted sample.
 	lastSec int64
@@ -25,30 +32,44 @@ type nodeSampleState struct {
 	tests int
 }
 
-// loadNodeState returns the node's de-duplication state, reading it from the
+func rawSampleTable(firstDelay bool) string {
+	if firstDelay {
+		return "health_first_samples"
+	}
+	return "health_samples"
+}
+
+func hourBucketTable(firstDelay bool) string {
+	if firstDelay {
+		return "health_first_hours"
+	}
+	return "health_hours"
+}
+
+// loadNodeState returns the class's de-duplication state, reading it from the
 // database on first use after startup.
-func (s *Store) loadNodeState(fingerprint string, at int64) (nodeSampleState, error) {
-	if state, ok := s.states[fingerprint]; ok {
+func (s *Store) loadNodeState(class sampleClass, at int64) (nodeSampleState, error) {
+	if state, ok := s.states[class]; ok {
 		return state, nil
 	}
-	state, err := s.queryNodeState(fingerprint, at)
+	state, err := s.queryNodeState(class, at)
 	if err != nil {
 		return nodeSampleState{}, err
 	}
-	s.states[fingerprint] = state
+	s.states[class] = state
 	return state, nil
 }
 
 // queryNodeState rebuilds the de-duplication state from the database.
 //
-// The test count comes from health_hours alone: every accepted sample is folded
-// into its hour immediately, so summing the retained hours counts each test
-// exactly once. Adding the raw tail on top would double count.
-func (s *Store) queryNodeState(fingerprint string, at int64) (nodeSampleState, error) {
+// The test count comes from the hourly table alone: every accepted sample is
+// folded into its hour immediately, so summing the retained hours counts each
+// test exactly once. Adding the raw tail on top would double count.
+func (s *Store) queryNodeState(class sampleClass, at int64) (nodeSampleState, error) {
 	var tests int
 	err := s.db.QueryRow(
-		`SELECT COALESCE(SUM(total), 0) FROM health_hours WHERE fingerprint = ? AND hour >= ?`,
-		fingerprint, hourOf(at-s.historyRetention),
+		fmt.Sprintf(`SELECT COALESCE(SUM(total), 0) FROM %s WHERE fingerprint = ? AND hour >= ?`, hourBucketTable(class.firstDelay)),
+		class.fingerprint, hourOf(at-s.historyRetention),
 	).Scan(&tests)
 	if err != nil {
 		return nodeSampleState{}, fmt.Errorf("统计历史样本数失败: %w", err)
@@ -56,8 +77,8 @@ func (s *Store) queryNodeState(fingerprint string, at int64) (nodeSampleState, e
 
 	var lastSec sql.NullInt64
 	err = s.db.QueryRow(
-		`SELECT MAX(sec) FROM health_samples WHERE fingerprint = ? AND sec > ?`,
-		fingerprint, at-s.rawRetention,
+		fmt.Sprintf(`SELECT MAX(sec) FROM %s WHERE fingerprint = ? AND sec > ?`, rawSampleTable(class.firstDelay)),
+		class.fingerprint, at-s.rawRetention,
 	).Scan(&lastSec)
 	if err != nil {
 		return nodeSampleState{}, fmt.Errorf("读取最近样本时间失败: %w", err)
@@ -68,8 +89,8 @@ func (s *Store) queryNodeState(fingerprint string, at int64) (nodeSampleState, e
 // AppendSamples stores accepted samples and refreshes the hourly aggregate of
 // every hour they belong to, inside one transaction.
 //
-// Samples are grouped per node and de-duplicated with the same window logic the
-// algorithm uses, so replaying the same batch cannot inflate a node's history.
+// Unified and first-delay samples are grouped separately, with independent
+// de-duplication states, mirroring Bettbox 1.20.6.
 func (s *Store) AppendSamples(samples []PendingSample, at int64) error {
 	if len(samples) == 0 {
 		return nil
@@ -77,13 +98,14 @@ func (s *Store) AppendSamples(samples []PendingSample, at int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	grouped := make(map[string][]Sample)
-	order := make([]string, 0, len(samples))
+	grouped := make(map[sampleClass][]Sample)
+	order := make([]sampleClass, 0, len(samples))
 	for _, sample := range samples {
-		if _, seen := grouped[sample.Fingerprint]; !seen {
-			order = append(order, sample.Fingerprint)
+		class := sampleClass{fingerprint: sample.Fingerprint, firstDelay: sample.FirstDelay}
+		if _, seen := grouped[class]; !seen {
+			order = append(order, class)
 		}
-		grouped[sample.Fingerprint] = append(grouped[sample.Fingerprint], Sample{
+		grouped[class] = append(grouped[class], Sample{
 			Sec:   sample.Sec,
 			Delay: sample.Delay,
 		})
@@ -92,13 +114,13 @@ func (s *Store) AppendSamples(samples []PendingSample, at int64) error {
 	// Resolve the de-duplication state before opening the transaction: the pool is
 	// capped at one connection, so a query issued while the write transaction is
 	// open would wait for that same connection forever.
-	states := make(map[string]nodeSampleState, len(order))
-	for _, fingerprint := range order {
-		state, err := s.loadNodeState(fingerprint, at)
+	states := make(map[sampleClass]nodeSampleState, len(order))
+	for _, class := range order {
+		state, err := s.loadNodeState(class, at)
 		if err != nil {
 			return err
 		}
-		states[fingerprint] = state
+		states[class] = state
 	}
 
 	tx, err := s.db.Begin()
@@ -107,34 +129,43 @@ func (s *Store) AppendSamples(samples []PendingSample, at int64) error {
 	}
 	defer tx.Rollback()
 
-	insert, err := tx.Prepare(`INSERT INTO health_samples(fingerprint, sec, delay_ms) VALUES (?, ?, ?)`)
+	insertUnified, err := tx.Prepare(`INSERT INTO health_samples(fingerprint, sec, delay_ms) VALUES (?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("准备样本写入语句失败: %w", err)
 	}
-	defer insert.Close()
+	defer insertUnified.Close()
+	insertFirst, err := tx.Prepare(`INSERT INTO health_first_samples(fingerprint, sec, delay_ms) VALUES (?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("准备首次延迟样本写入语句失败: %w", err)
+	}
+	defer insertFirst.Close()
 
-	touched := make(map[string]map[int64]struct{})
-	updated := make(map[string]nodeSampleState, len(order))
+	touched := make(map[sampleClass]map[int64]struct{})
+	updated := make(map[sampleClass]nodeSampleState, len(order))
 
-	for _, fingerprint := range order {
-		state := states[fingerprint]
-		accepted, tests, lastSec := DedupSamples(state.tests, state.lastSec, grouped[fingerprint])
+	for _, class := range order {
+		state := states[class]
+		accepted, tests, lastSec := DedupSamples(state.tests, state.lastSec, grouped[class])
 		for _, sample := range accepted {
-			if _, err := insert.Exec(fingerprint, sample.Sec, sample.Delay); err != nil {
+			statement := insertUnified
+			if class.firstDelay {
+				statement = insertFirst
+			}
+			if _, err := statement.Exec(class.fingerprint, sample.Sec, sample.Delay); err != nil {
 				return fmt.Errorf("写入样本失败: %w", err)
 			}
 			hour := hourOf(sample.Sec)
-			if touched[fingerprint] == nil {
-				touched[fingerprint] = make(map[int64]struct{})
+			if touched[class] == nil {
+				touched[class] = make(map[int64]struct{})
 			}
-			touched[fingerprint][hour] = struct{}{}
+			touched[class][hour] = struct{}{}
 		}
-		updated[fingerprint] = nodeSampleState{lastSec: lastSec, tests: tests}
+		updated[class] = nodeSampleState{lastSec: lastSec, tests: tests}
 	}
 
-	for fingerprint, hours := range touched {
+	for class, hours := range touched {
 		for hour := range hours {
-			if err := refreshHour(tx, fingerprint, hour); err != nil {
+			if err := refreshHour(tx, class, hour); err != nil {
 				return err
 			}
 		}
@@ -144,20 +175,20 @@ func (s *Store) AppendSamples(samples []PendingSample, at int64) error {
 		return fmt.Errorf("提交样本写入事务失败: %w", err)
 	}
 	// Only publish the new state once the rows are durable.
-	for fingerprint, state := range updated {
-		s.states[fingerprint] = state
+	for class, state := range updated {
+		s.states[class] = state
 	}
 	return nil
 }
 
-// refreshHour recomputes one (node, hour) aggregate from the raw samples of that
-// hour, so health_hours always equals summarizeHour over health_samples.
-func refreshHour(tx *sql.Tx, fingerprint string, hour int64) error {
+// refreshHour recomputes one (node, class, hour) aggregate from the raw samples
+// of that hour, so the hourly table always equals summarizeHour over raw rows.
+func refreshHour(tx *sql.Tx, class sampleClass, hour int64) error {
 	start := hourStart(hour)
 	rows, err := tx.Query(
-		`SELECT sec, delay_ms FROM health_samples
-		 WHERE fingerprint = ? AND sec >= ? AND sec < ? ORDER BY sec`,
-		fingerprint, start, start+hourSpan,
+		fmt.Sprintf(`SELECT sec, delay_ms FROM %s
+		 WHERE fingerprint = ? AND sec >= ? AND sec < ? ORDER BY sec`, rawSampleTable(class.firstDelay)),
+		class.fingerprint, start, start+hourSpan,
 	)
 	if err != nil {
 		return fmt.Errorf("读取小时样本失败: %w", err)
@@ -176,8 +207,9 @@ func refreshHour(tx *sql.Tx, fingerprint string, hour int64) error {
 		return fmt.Errorf("遍历小时样本失败: %w", err)
 	}
 
+	table := hourBucketTable(class.firstDelay)
 	if len(samples) == 0 {
-		if _, err := tx.Exec(`DELETE FROM health_hours WHERE fingerprint = ? AND hour = ?`, fingerprint, hour); err != nil {
+		if _, err := tx.Exec(fmt.Sprintf(`DELETE FROM %s WHERE fingerprint = ? AND hour = ?`, table), class.fingerprint, hour); err != nil {
 			return fmt.Errorf("清理空小时聚合失败: %w", err)
 		}
 		return nil
@@ -185,15 +217,17 @@ func refreshHour(tx *sql.Tx, fingerprint string, hour int64) error {
 
 	bucket := summarizeHour(hour, samples)
 	_, err = tx.Exec(
-		`INSERT INTO health_hours(fingerprint, hour, total, ok, spikes, median_ms, p90_ms)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		fmt.Sprintf(`INSERT INTO %s(fingerprint, hour, total, ok, spikes, median_ms, p90_ms, min_ms, max_ms)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(fingerprint, hour) DO UPDATE SET
 			total = excluded.total,
 			ok = excluded.ok,
 			spikes = excluded.spikes,
 			median_ms = excluded.median_ms,
-			p90_ms = excluded.p90_ms`,
-		fingerprint, bucket.Hour, bucket.Total, bucket.OK, bucket.Spikes, bucket.Median, bucket.P90,
+			p90_ms = excluded.p90_ms,
+			min_ms = excluded.min_ms,
+			max_ms = excluded.max_ms`, table),
+		class.fingerprint, bucket.Hour, bucket.Total, bucket.OK, bucket.Spikes, bucket.Median, bucket.P90, bucket.Min, bucket.Max,
 	)
 	if err != nil {
 		return fmt.Errorf("写入小时聚合失败: %w", err)
@@ -201,16 +235,10 @@ func refreshHour(tx *sql.Tx, fingerprint string, hour int64) error {
 	return nil
 }
 
-// LoadAllBuckets returns the retained hourly aggregates of every node, grouped
-// by fingerprint, in a single query. Scoring a whole pool therefore costs one
-// scan instead of one query per node.
-func (s *Store) LoadAllBuckets(at int64) (map[string][]HourBucket, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+func (s *Store) loadAllBuckets(table string, at int64) (map[string][]HourBucket, error) {
 	rows, err := s.db.Query(
-		`SELECT fingerprint, hour, total, ok, spikes, median_ms, p90_ms FROM health_hours
-		 WHERE hour >= ? ORDER BY fingerprint, hour`,
+		fmt.Sprintf(`SELECT fingerprint, hour, total, ok, spikes, median_ms, p90_ms, min_ms, max_ms FROM %s
+		 WHERE hour >= ? ORDER BY fingerprint, hour`, table),
 		hourOf(at-s.historyRetention),
 	)
 	if err != nil {
@@ -224,7 +252,7 @@ func (s *Store) LoadAllBuckets(at int64) (map[string][]HourBucket, error) {
 			fingerprint string
 			bucket      HourBucket
 		)
-		if err := rows.Scan(&fingerprint, &bucket.Hour, &bucket.Total, &bucket.OK, &bucket.Spikes, &bucket.Median, &bucket.P90); err != nil {
+		if err := rows.Scan(&fingerprint, &bucket.Hour, &bucket.Total, &bucket.OK, &bucket.Spikes, &bucket.Median, &bucket.P90, &bucket.Min, &bucket.Max); err != nil {
 			return nil, fmt.Errorf("解析全量小时聚合失败: %w", err)
 		}
 		result[fingerprint] = append(result[fingerprint], bucket)
@@ -235,15 +263,37 @@ func (s *Store) LoadAllBuckets(at int64) (map[string][]HourBucket, error) {
 	return result, nil
 }
 
-// LoadRawSamples returns the retained raw samples of one node, oldest first.
-// Used by the tests and by the read-only diagnostics view; scoring works off the
-// hourly aggregates.
+// LoadAllBuckets returns the retained unified hourly aggregates of every node.
+func (s *Store) LoadAllBuckets(at int64) (map[string][]HourBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadAllBuckets("health_hours", at)
+}
+
+// LoadAllFirstBuckets returns the retained non-unified first-connection
+// aggregates of every node.
+func (s *Store) LoadAllFirstBuckets(at int64) (map[string][]HourBucket, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadAllBuckets("health_first_hours", at)
+}
+
+// LoadRawSamples returns the retained unified raw samples of one node.
 func (s *Store) LoadRawSamples(fingerprint string, at int64) ([]Sample, error) {
+	return s.loadRawSamples("health_samples", fingerprint, at)
+}
+
+// LoadFirstRawSamples returns the retained first-connection raw samples.
+func (s *Store) LoadFirstRawSamples(fingerprint string, at int64) ([]Sample, error) {
+	return s.loadRawSamples("health_first_samples", fingerprint, at)
+}
+
+func (s *Store) loadRawSamples(table, fingerprint string, at int64) ([]Sample, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(
-		`SELECT sec, delay_ms FROM health_samples WHERE fingerprint = ? AND sec > ? ORDER BY sec`,
+		fmt.Sprintf(`SELECT sec, delay_ms FROM %s WHERE fingerprint = ? AND sec > ? ORDER BY sec`, table),
 		fingerprint, at-s.rawRetention,
 	)
 	if err != nil {
@@ -266,22 +316,27 @@ func (s *Store) LoadRawSamples(fingerprint string, at int64) ([]Sample, error) {
 }
 
 // Prune removes samples and hourly aggregates past their retention window and
-// forgets the cached de-duplication state of nodes that no longer exist.
+// forgets cached de-duplication states of nodes that no longer exist.
 func (s *Store) Prune(at int64) (samples, hours int64, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	sampleResult, err := s.db.Exec(`DELETE FROM health_samples WHERE sec <= ?`, at-s.rawRetention)
-	if err != nil {
-		return 0, 0, fmt.Errorf("清理过期样本失败: %w", err)
+	for _, table := range []string{"health_samples", "health_first_samples"} {
+		result, err := s.db.Exec(fmt.Sprintf(`DELETE FROM %s WHERE sec <= ?`, table), at-s.rawRetention)
+		if err != nil {
+			return 0, 0, fmt.Errorf("清理过期样本失败: %w", err)
+		}
+		n, _ := result.RowsAffected()
+		samples += n
 	}
-	samples, _ = sampleResult.RowsAffected()
-
-	hourResult, err := s.db.Exec(`DELETE FROM health_hours WHERE hour < ?`, hourOf(at-s.historyRetention))
-	if err != nil {
-		return 0, 0, fmt.Errorf("清理过期小时聚合失败: %w", err)
+	for _, table := range []string{"health_hours", "health_first_hours"} {
+		result, err := s.db.Exec(fmt.Sprintf(`DELETE FROM %s WHERE hour < ?`, table), hourOf(at-s.historyRetention))
+		if err != nil {
+			return samples, 0, fmt.Errorf("清理过期小时聚合失败: %w", err)
+		}
+		n, _ := result.RowsAffected()
+		hours += n
 	}
-	hours, _ = hourResult.RowsAffected()
 
 	// Drop cache entries for nodes that were deleted from the pool.
 	rows, err := s.db.Query(`SELECT fingerprint FROM node_pool`)
@@ -298,9 +353,9 @@ func (s *Store) Prune(at int64) (samples, hours int64, err error) {
 		alive[fingerprint] = struct{}{}
 	}
 	rows.Close()
-	for fingerprint := range s.states {
-		if _, ok := alive[fingerprint]; !ok {
-			delete(s.states, fingerprint)
+	for class := range s.states {
+		if _, ok := alive[class.fingerprint]; !ok {
+			delete(s.states, class)
 		}
 	}
 	slog.Debug("健康度数据清理完成", "samples", samples, "hours", hours)

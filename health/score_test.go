@@ -16,10 +16,9 @@ import (
 //	Cost  = (100 + 100) / (0.8^2) = 312.5
 func TestComputeStatsConcrete(t *testing.T) {
 	hour := int64(1000)
-	now := hourStart(hour) + 600 // mid-hour, so the decay weight is exactly 1
 	buckets := []HourBucket{{Hour: hour, Total: 3, OK: 3, Spikes: 0, Median: 100, P90: 100}}
 
-	got := ComputeStats(buckets, now)
+	got := ComputeStats(buckets)
 	want := Stats{Samples: 1, Tests: 3, Availability: 1, Median: 100, Swing: 0, SpikeRate: 0, Score: 80}
 	if got != want {
 		t.Fatalf("ComputeStats mismatch\n got %+v\nwant %+v", got, want)
@@ -39,14 +38,13 @@ func TestComputeStatsConcrete(t *testing.T) {
 //	Raw     = 100 * 1^2 * (1 - 0.2*2) = 60
 //	Score   = round((60*10 + 180) / 13) = 60
 //
-// Clamping Penalty to 1 instead would yield 75, so this fails loudly if the
-// overall clamp is ever reintroduced.
+// The bucket has 20 successful tests, so Bettbox 1.20.6's confidence factor is
+// 1 and the two clamped terms still add up to 2, not are clamped as a whole.
 func TestPenaltyIsNotClampedAsAWhole(t *testing.T) {
 	hour := int64(2000)
-	now := hourStart(hour) + 600
-	buckets := []HourBucket{{Hour: hour, Total: 10, OK: 10, Spikes: 5, Median: 50, P90: 1000}}
+	buckets := []HourBucket{{Hour: hour, Total: 20, OK: 20, Spikes: 10, Median: 50, P90: 1000}}
 
-	got := ComputeStats(buckets, now)
+	got := ComputeStats(buckets)
 	if got.Swing != 950 {
 		t.Fatalf("Swing = %d, want 950", got.Swing)
 	}
@@ -62,10 +60,9 @@ func TestPenaltyIsNotClampedAsAWhole(t *testing.T) {
 // tests the node has Score -1, which must never be read as 0.
 func TestComputeStatsInsufficientTests(t *testing.T) {
 	hour := int64(3000)
-	now := hourStart(hour) + 600
 	buckets := []HourBucket{{Hour: hour, Total: 2, OK: 2, Median: 50, P90: 50}}
 
-	got := ComputeStats(buckets, now)
+	got := ComputeStats(buckets)
 	if got.Score != -1 {
 		t.Fatalf("Score = %d, want -1", got.Score)
 	}
@@ -85,10 +82,9 @@ func TestComputeStatsInsufficientTests(t *testing.T) {
 // The Median==0 lifecycle rule is what removes this node, not Score==0.
 func TestComputeStatsAllFailures(t *testing.T) {
 	hour := int64(4000)
-	now := hourStart(hour) + 600
 	buckets := []HourBucket{{Hour: hour, Total: 10, OK: 0, Median: 0, P90: 0}}
 
-	got := ComputeStats(buckets, now)
+	got := ComputeStats(buckets)
 	if got.Median != 0 {
 		t.Fatalf("Median = %d, want 0", got.Median)
 	}
@@ -102,7 +98,7 @@ func TestComputeStatsAllFailures(t *testing.T) {
 
 // TestComputeStatsEmpty checks the completely empty history.
 func TestComputeStatsEmpty(t *testing.T) {
-	got := ComputeStats(nil, 1_800_000_000)
+	got := ComputeStats(nil)
 	want := Stats{Swing: -1, SpikeRate: -1, Score: -1}
 	if got != want {
 		t.Fatalf("ComputeStats(nil) = %+v, want %+v", got, want)
@@ -121,34 +117,53 @@ func TestCostGuards(t *testing.T) {
 	if cost := Cost(Stats{Score: 80, Median: 0}); !math.IsInf(cost, 1) {
 		t.Fatalf("Cost for Median 0 = %v, want +Inf", cost)
 	}
+	if cost := Cost(Stats{Score: 80, Median: 100, First: 700}); math.Abs(cost-468.75) > 1e-9 {
+		t.Fatalf("Cost should use the first-delay tolerance, got %v want 468.75", cost)
+	}
+}
+
+func TestComputeStatsWithFirst(t *testing.T) {
+	hour := int64(7000)
+	unified := []HourBucket{{Hour: hour, Total: 3, OK: 3, Median: 100, P90: 100, Min: 100, Max: 100}}
+	first := []HourBucket{{Hour: hour, Total: 3, OK: 3, Median: 400, P90: 400, Min: 400, Max: 400}}
+	stats := ComputeStatsWithFirst(unified, first)
+	if stats.First != 400 {
+		t.Fatalf("First = %d, want 400", stats.First)
+	}
+	if stats.Median != 100 || stats.Score != 80 {
+		t.Fatalf("unified stats changed unexpectedly: %+v", stats)
+	}
+	few := []HourBucket{{Hour: hour, Total: 2, OK: 2, Median: 400, P90: 400}}
+	if stats := ComputeStatsWithFirst(unified, few); stats.First != 0 {
+		t.Fatalf("First with too few first-delay tests = %d, want 0", stats.First)
+	}
 }
 
 // TestTimeDecay checks the half-life weighting: an older hour contributes less
 // than a fresh one.
 //
-// The weight of a bucket is 0.5^((now - start - 30min) / halfLife), measured from
-// the bucket's midpoint, so the expected availability of "one fresh success plus
-// one old failure" is 1/(1+w) with w computed the same way here.
+// The 1.20.6 weight counts active hours and gives idle hours 10% weight, so the
+// expected availability of "one fresh success plus one old failure" is
+// 1/(1+w) with w computed the same way here.
 func TestTimeDecay(t *testing.T) {
 	hour := int64(5000)
-	now := hourStart(hour) + 600
 	oldHour := hour - halfLife/hourSpan
 
-	fresh := ComputeStats([]HourBucket{{Hour: hour, Total: 3, OK: 3, Median: 100, P90: 100}}, now)
+	fresh := ComputeStats([]HourBucket{{Hour: hour, Total: 3, OK: 3, Median: 100, P90: 100}})
 	if fresh.Availability != 1 {
 		t.Fatalf("a bucket at now should weigh fully, availability = %v", fresh.Availability)
 	}
 
-	age := float64(now - hourStart(oldHour) - hourSpan/2)
-	w := math.Pow(0.5, age/halfLife)
+	age := 1 + float64(hour-oldHour-1)*idleAgeRatio
+	w := math.Pow(0.5, age*hourSpan/halfLife)
 	if w >= 1 {
 		t.Fatalf("the old bucket must weigh less than the fresh one, w = %v", w)
 	}
 
 	mixed := ComputeStats([]HourBucket{
-		{Hour: hour, Total: 3, OK: 3, Median: 100, P90: 100},
 		{Hour: oldHour, Total: 3, OK: 0, Median: 0, P90: 0},
-	}, now)
+		{Hour: hour, Total: 3, OK: 3, Median: 100, P90: 100},
+	})
 	want := 1 / (1 + w)
 	if math.Abs(mixed.Availability-want) > 1e-12 {
 		t.Fatalf("Availability = %v, want %v (w = %v)", mixed.Availability, want, w)
@@ -255,8 +270,8 @@ func TestSummarizeHourMatchesBettboxMedian(t *testing.T) {
 // TestFixedParametersAreFrozen guards the parameter list the plan froze.
 func TestFixedParametersAreFrozen(t *testing.T) {
 	params := FixedParameters()
-	if len(params) != 19 {
-		t.Fatalf("expected 19 fixed parameters, got %d", len(params))
+	if len(params) != 23 {
+		t.Fatalf("expected 23 fixed parameters, got %d", len(params))
 	}
 	seen := make(map[string]bool, len(params))
 	for _, param := range params {

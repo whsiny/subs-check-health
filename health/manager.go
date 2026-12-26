@@ -564,13 +564,17 @@ func (m *Manager) scoreAll(at int64) ([]PoolEntry, DecisionCounts, error) {
 	if err != nil {
 		return nil, counts, err
 	}
+	firstBuckets, err := m.store.LoadAllFirstBuckets(at)
+	if err != nil {
+		return nil, counts, err
+	}
 
 	records := make([]StatsRecord, 0, len(entries))
 	candidates := make([]PoolEntry, 0, len(entries))
 	deletions := make(map[string][]string)
 
 	for _, entry := range entries {
-		stats := ComputeStats(buckets[entry.Node.Fingerprint], at)
+		stats := ComputeStatsWithFirst(buckets[entry.Node.Fingerprint], firstBuckets[entry.Node.Fingerprint])
 		protected := entry.Node.Protected(at)
 		decision := Evaluate(stats, protected, m.health)
 

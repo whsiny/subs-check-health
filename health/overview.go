@@ -23,13 +23,16 @@ type OverviewSampling struct {
 	Cancelled   int   `json:"cancelled"`
 }
 
-// OverviewNode is the public per-node row for the health page. Server and port
-// are deliberately absent: the browser never receives the node address.
+// OverviewNode is the public per-node row for the health page. Port is
+// deliberately absent; server is included so operators can identify nodes.
 type OverviewNode struct {
 	Name         string  `json:"name"`
+	Server       string  `json:"server"`
 	Cost         float64 `json:"cost"`
 	Score        int     `json:"score"`
 	MedianMs     int     `json:"median_ms"`
+	MinMs        int     `json:"min_ms"`
+	MaxMs        int     `json:"max_ms"`
 	Tests        int     `json:"tests"`
 	Availability float64 `json:"availability"`
 	Status       string  `json:"status"`
@@ -61,18 +64,22 @@ func (m *Manager) OverviewResponse() (OverviewResponse, error) {
 		return OverviewResponse{}, err
 	}
 
-	summary := summarizeViews(views)
+	statusCounts := map[string]int{}
 	nodes := make([]OverviewNode, 0, len(views))
 	for _, v := range views {
+		statusCounts[v.Status()]++
 		name := cleanName(v.Name, 64)
 		if name == "" {
 			name = "(未命名)"
 		}
 		nodes = append(nodes, OverviewNode{
 			Name:         name,
+			Server:       v.Server,
 			Cost:         v.Cost,
 			Score:        v.Score,
 			MedianMs:     v.MedianMs,
+			MinMs:        v.MinMs,
+			MaxMs:        v.MaxMs,
 			Tests:        v.Tests,
 			Availability: v.Availability,
 			Status:       v.Status(),
@@ -86,11 +93,11 @@ func (m *Manager) OverviewResponse() (OverviewResponse, error) {
 		UpdatedText: time.Unix(at, 0).Format("2006-01-02 15:04:05"),
 		Pool: OverviewPool{
 			Nodes:         status.PoolSize,
-			Protected:     status.Protected,
+			Protected:     statusCounts["protected"],
 			Cooling:       status.Blacklisted,
-			PendingDelete: status.PendingDelete,
-			Candidates:    summary.Pass,
-			Excluded:      summary.Excluded,
+			PendingDelete: statusCounts["pending_delete"],
+			Candidates:    statusCounts["pass"],
+			Excluded:      statusCounts["excluded"],
 			NewNodes:      newNodes,
 		},
 		Cost: summarizeCostBands(views),

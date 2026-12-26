@@ -14,7 +14,7 @@
 > **本仓库是 [`beck-8/subs-check`](https://github.com/beck-8/subs-check) v1.6.6 的修改版。**
 >
 > **当前修改版特点**
-> - 新增独立**健康度模块**：SQLite 节点池、定期 URLTest 采样、Bettbox 健康度评分/Cost、保护期、冷却期和删除策略
+> - 新增独立**健康度模块**：SQLite 节点池、定期 URLTest 采样、Bettbox 1.20.6 健康度评分/Cost（含首次延迟容差）、保护期、冷却期和删除策略
 > - 新增健康度 Web 页面 `/admin/health`，以及 `/api/health/nodes`、`/api/health/overview` 只读接口
 > - 健康度运行参数可通过 `health` 配置调整：采样间隔、并发、单轮预算、探测超时、保护期、冷却期、历史保留等
 
@@ -79,7 +79,7 @@ health:
 
 - `/admin/health`：节点池情况、Cost 分布、节点明细
 - `/api/health/nodes`：节点健康度只读 API（含完整字段）
-- `/api/health/overview`：健康度页面 API（服务端隐藏节点地址）
+- `/api/health/overview`：健康度页面 API（返回服务器地址，不返回端口）
 - `POST /api/health/clear-history`：清空历史样本并重置保护期（需要 `X-API-Key`）
 
 健康度日志默认只保留启动、迁移、异常和实际删除/清空等生命周期事件，常规节点池和 Cost 分布信息请在 Web UI 或 `health-nodes.txt` 查看。完整配置说明见 [config/config.example.yaml](./config/config.example.yaml)。

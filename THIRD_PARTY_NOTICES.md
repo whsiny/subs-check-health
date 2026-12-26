@@ -35,23 +35,25 @@
 
 - 项目地址：<https://github.com/appshubcc/Bettbox>
 - 许可证：**GNU General Public License v3.0**（其 `README` 的「开源协议」章节声明为 GPL-3.0 License）
-- 参考版本：**`1.20.5-pre2`**
+- 参考版本：**`1.20.6`**
 - 被移植的源文件：`core/delay_store.go`
 
 ### 移植范围
 
 `health/score.go` 是对上述源文件中延迟评分算法的**逐项移植**，包括：
 
-- 固定参数：`delayRetention` / `delayHalfLife` / `delayDedupWindow` / `delayQuickWindow` /
+- 固定算法参数：`delayHalfLife` / `delayDedupWindow` / `delayQuickWindow` /
   `delayMinScoreTests` / `delayShrinkTests` / `delayShrinkPrior` / `delaySpikeRatio` /
   `delaySpikeMargin` / `delaySwingFloor` / `delaySpikeScale` / `delayRankOffset` /
   `delayPenaltyWeight` / `delayAvailabilityPower` / `delayClusterGap` / `delayOutageMinNodes` /
-  `delayClusterHoldLimit` / `delayEpoch` / `delayHourSpan`
+  `delayClusterHoldLimit` / `delayEpoch` / `delayHourSpan` /
+  `delayIdleAgeRatio` / `delayConfidentTests` / `delayFirstAllowance` / `delayFirstRatio`
 - 小时分桶与每小时 Median / P90 / Spike 统计
 - 时间衰减、加权 Median / 加权 P90、Swing、SpikeRate、Penalty、Availability、Score、Cost
 - 异常聚集保护（`filterDelayOutages` / `isDelayOutage`）
 - 样本写入延迟与重载后失败样本保护（`health/queue.go`）
 - 打包编码中的数值钳位（小时 19bit、计数 6bit、延迟 14bit、分位 13bit）
+- 健康度首次连接延迟容差（`First` 非 unified 序列及 `(First-100)/3` 排名延迟下限）
 
 `health/score_reference_test.go` 中的对照实现同样转写自该源文件，仅用于测试。
 
